@@ -1,0 +1,305 @@
+extends Node3D
+
+signal ore_collected(value: int)
+signal oxygen_collected(seconds: float)
+signal discovered
+signal cue(key: String, pitch: float)
+signal drill_stopped
+const ORE = preload("res://art/Ore.res")
+const BIO = preload("res://art/Lung.res")
+const AMBER = Color("ffbf36")
+const MINT = Color("71ffd7")
+const START = Vector3(0, 0, 38)
+const MINE_RANGE = 4.6
+const DEPOSIT_RANGE = 7.6
+const SCANNER = 52.
+const OXYGEN = 12.
+var rng = RandomNumberGenerator.new()
+var veins = []
+var plants = []
+var shards = []
+var found = false
+var active = null
+var progress = 0.
+var pad: Vector3
+var land
+var fx
+var panels = []
+var touched = false
+var biocount = 0
+@onready var ship = $Pad/Ship
+@onready var pod = $Pod
+@onready var drone = $Drone
+@onready var pack = $Pack
+
+
+func _ready():
+	for i in 4:
+		panels.append(pod.get_node("Side%d/Panel" % i))
+
+
+func clear():
+	for n in $Veins.get_children() + $Plants.get_children():
+		n.free()
+	veins.clear()
+	plants.clear()
+	shards.clear()
+	active = null
+	progress = 0.
+	found = false
+	biocount = 0
+	touched = false
+	visible = false
+
+
+func place(seed_value, terrain, effects):
+	clear()
+	visible = true
+	land = terrain
+	fx = effects
+	rng.seed = seed_value + 431
+	var angle = rng.randf_range(-.86, .86)
+	pad = land.ground(START + Vector3.FORWARD.rotated(Vector3.UP, angle) * rng.randf_range(112., 136.))
+	$Pad.position = pad
+	ship.position = Vector3.ZERO
+	drone.hide()
+	pack.hide()
+	pod.position = START
+	pod.show()
+	pod.get_node("Cap").position = Vector3(0, 3.05, 0)
+	pod.get_node("Cap").rotation = Vector3.ZERO
+	for p in panels:
+		p.rotation = Vector3.ZERO
+		p.position = Vector3(0, .31, 1.05)
+	var locations = [START, pad]
+	for p in [Vector3(1.2, 0, 28.), Vector3(-2., 0, 11.), Vector3(12., 0, 4.)]:
+		make_resource(p, false)
+		locations.append(p)
+	for p in [Vector3(-7., 0, 24.), Vector3(7., 0, 16.)]:
+		make_resource(p, true)
+		locations.append(p)
+	# Deposit yield is fixed at map creation, never rolled while approaching it.
+	for j in 135:
+		var organic = j >= 63
+		for attempt in 80:
+			var p = Vector3.RIGHT.rotated(Vector3.UP, rng.randf() * TAU) * sqrt(rng.randf()) * 132.
+			var valid = true
+			for other in locations:
+				if p.distance_squared_to(other) < (64. if organic else 196.):
+					valid = false
+					break
+			if valid:
+				locations.append(p)
+				make_resource(p, organic)
+				break
+
+
+func make_resource(p, organic):
+	var instance = MeshInstance3D.new()
+	instance.mesh = BIO if organic else ORE
+	var parent = $Plants if organic else $Veins
+	parent.add_child(instance)
+	instance.position = land.ground(p)
+	instance.rotation.y = rng.randf() * TAU
+	var size = rng.randf_range(.79, 1.18)
+	instance.scale = Vector3.ONE * size
+	var rec = {
+		"p": instance.position, "mesh": instance, "yield_ore": rng.randi_range(5, 10), "base": size
+	}
+	if organic:
+		plants.append(rec)
+	else:
+		veins.append(rec)
+
+
+func near_pad(p):
+	return p.distance_to(pad) < DEPOSIT_RANGE
+
+
+func harvest(p, r):
+	for i in range(plants.size() - 1, -1, -1):
+		var q = plants[i].p + Vector3.UP * 1.24
+		if p.distance_squared_to(q) > pow(r + .81, 2.):
+			continue
+		plants[i].mesh.hide()
+		plants.remove_at(i)
+		biocount += 1
+		fx.burst(q, MINT, 22, 5.)
+		fx.pulse(q, MINT, 3.)
+		oxygen_collected.emit(OXYGEN)
+
+
+func break_vein(v, amount):
+	var at = v.p + Vector3.UP * 1.35
+	veins.erase(v)
+	v.mesh.hide()
+	fx.flash(at, AMBER, 4.)
+	fx.pulse(at, AMBER, 4.)
+	fx.burst(at, AMBER, 48, 6.)
+	cue.emit("Crack", 1.)
+	drill_stopped.emit()
+	for i in amount:
+		var dir = Vector3.RIGHT.rotated(Vector3.UP, TAU * i / float(amount))
+		shards.append([at, dir * 5. + Vector3.UP * rng.randf_range(2., 5.), .0])
+	active = null
+	progress = 0.
+
+
+func update_shards(dt, p):
+	var received = 0
+	for i in range(shards.size() - 1, -1, -1):
+		var s = shards[i]
+		s[2] += dt
+		var old = s[0]
+		if s[2] < .23:
+			s[1].y -= 12. * dt
+			s[0] += s[1] * dt
+		else:
+			s[0] = s[0].move_toward(p, dt * (17. + s[2] * 40.))
+		fx.orb(s[0], AMBER, .29)
+		fx.beam(old, s[0], AMBER, .083, .074)
+		if (s[2] > .23 and s[0].distance_to(p) < .26) or s[2] > 1.15:
+			shards.remove_at(i)
+			received += 1
+	if received:
+		ore_collected.emit(received)
+		cue.emit("Pickup", .76)
+
+
+func tick(dt, hero, kit, t):
+	var p = hero.position
+	var suit = p + Vector3.UP * 1.22
+	update_shards(dt, suit)
+	harvest(suit, 1.75)
+	if not found and pad.distance_to(p) < SCANNER + 5.:
+		found = true
+		discovered.emit()
+	if found:
+		fx.beam(pad + Vector3.UP * 12.2, pad + Vector3.UP * 50., MINT, .13, .038)
+	if p.length() > 126.:
+		for j in range(-8, 9):
+			var edge = land.ground(p.normalized().rotated(Vector3.UP, j * .017) * 139.)
+			fx.beam(edge, edge + Vector3.UP * 2., Color("ff7951"), .067, .07)
+	var candidate = null
+	var best = MINE_RANGE
+	for v in veins:
+		var dist = v.p.distance_to(p)
+		if dist < 15.:
+			fx.circle(v.p + Vector3.UP * .19, AMBER, 1.38)
+		if dist < best:
+			candidate = v
+			best = dist
+	if active != candidate:
+		if active:
+			active.mesh.position = active.p
+			drill_stopped.emit()
+		active = candidate
+		progress = 0.
+		if active:
+			cue.emit("Drill", 2.15 / kit.drill_time())
+	if active:
+		progress += dt / kit.drill_time()
+		var q = active.p + Vector3.UP * 1.55
+		active.mesh.position = active.p + Vector3(sin(52. * t), 0, cos(63. * t)) * progress * .12
+		fx.beam(suit, q, AMBER, .042 + .062 * progress, .05)
+		fx.circle(q, MINT, 1.4 - progress * 1.19)
+		fx.burst(q, AMBER, 2, 2. + 3. * progress)
+		if progress >= 1.:
+			break_vein(active, active.yield_ore + kit.ore_yield())
+
+
+func fall(t, hero, cam):
+	var duration = 1.66
+	var h = pow(maxf(0., 1. - t / duration), 1.6) * 58.
+	pod.position = START + Vector3.UP * h
+	var open = clampf((t - duration - .18) / .83, 0., 1.)
+	hero.visible = t > duration
+	var eye = pod.position + Vector3.UP * 1.7
+	var a = lerpf(-1., .0, smoothstep(.2, 2.94, t))
+	var pos = eye + Vector3(0, 4.1, 11.).rotated(Vector3.UP, a)
+	pos.y += minf(h * .46, 9.)
+	var mix = smoothstep(2.35, 3.5, t)
+	cam.position = pos.lerp(START + Vector3(0, 3.94, 6.3), mix)
+	cam.fov = 63.
+	cam.look_at(eye.lerp(START + Vector3(0, 1.74, -4.), mix), Vector3.UP)
+	if t < duration:
+		fx.beam(pod.position, pod.position - Vector3.UP * 2.5, AMBER, .67, .09)
+		fx.burst(pod.position + Vector3.DOWN * .32, AMBER, 4, 5.)
+	elif not touched:
+		touched = true
+		cue.emit("Drop", 1.)
+		fx.burst(START + Vector3.UP * .3, Color("f2bab1"), 93, 8.)
+		fx.pulse(START, AMBER, 7.)
+		fx.flash(START, AMBER, 3.)
+	for i in 4:
+		var m = panels[i]
+		m.rotation.x = open * 1.64
+		m.position = Vector3(0, .31 + sin(open * PI) * .33, 1.05 + open * 1.26)
+	var cap = pod.get_node("Cap")
+	cap.position = Vector3(-open * 5., 3.05 + sin(open * PI) * 3. - open * 2.83, 0)
+	cap.rotation.x = open * TAU
+	if open > .01 and open < .08:
+		fx.burst(eye, CYAN_COLOR, 15, 6.)
+	if t > 2.75:
+		pod.position.y = -smoothstep(2.75, 3.47, t) * 1.25
+
+
+const CYAN_COLOR = Color("94ecff")
+
+
+func recover(t, hero, cam):
+	var at = hero.position
+	var fall_time = smoothstep(0., .63, t)
+	hero.body.rotation.x = -1.52 * fall_time
+	hero.body.position = Vector3.UP * .39 * fall_time
+	hero.rotation.y = 0.
+	var position_on_body = at + Vector3(0, .93, -1.37)
+	var lift = smoothstep(2.53, 4.52, t)
+	drone.visible = true
+	drone.position = (
+		position_on_body
+		+ Vector3(2.45 * lift, 1.26 + 11. * (1. - smoothstep(.15, 1.65, t)) + 10. * lift, .21)
+	)
+	drone.rotation.y = 2.49
+	cam.position = at + Vector3(4.7, 2.1 + lift * 2.3, 3.5)
+	cam.fov = 53.
+	cam.look_at(position_on_body + Vector3.UP * (.47 + lift * 3.6))
+	if t >= 1.45 and t < 2.42:
+		for k in [-1, 1]:
+			var q = position_on_body + Vector3(k * .3, 0, .6 * (t - 1.87))
+			fx.beam(drone.position + Vector3(k * .31, -.34, 0), q, Color("ff5a37"), .044, .063)
+			fx.burst(q, AMBER, 2, 2.)
+	if t >= 2.42:
+		if not pack.visible:
+			cue.emit("Latch", .77)
+		hero.body.get_node("LifePack").hide()
+		pack.show()
+		pack.rotation.x = -1.52
+		pack.position = drone.position + Vector3(0, -1.39, 1.16)
+		if lift > 0.:
+			fx.burst(drone.position, MINT, 4, 2.7)
+
+
+func launch(t, hero, cam):
+	var h = pow(maxf(0., t - 1.16), 2.) * 8.
+	var n = pad.direction_to(hero.position)
+	n.y = 0.
+	n = n.normalized() if n.length() > .1 else Vector3.BACK
+	cam.position = pad + n.rotated(Vector3.UP, .59 + t * .19) * 19. + Vector3.UP * (6. + h * .13)
+	cam.position.y = maxf(cam.position.y, land.floor_at(cam.position.x, cam.position.z) + 1.6)
+	cam.look_at(pad + Vector3.UP * (5.6 + .56 * h))
+	cam.fov = 54.
+	ship.position.y = h
+	if t < .83:
+		fx.beam(hero.position + Vector3.UP, pad + Vector3.UP * 1.9, AMBER, .048, .05)
+		fx.orb((hero.position + Vector3.UP).lerp(pad + Vector3.UP * 1.9, fposmod(t * 4., 1.)), AMBER, .42)
+	if t > .72:
+		fx.beam(
+			ship.global_position + Vector3.UP,
+			ship.global_position + Vector3.DOWN * minf(8., h + .15),
+			AMBER,
+			1.54,
+			.12
+		)
+		fx.flash(ship.global_position, AMBER, 2.)
+		fx.burst(ship.global_position + Vector3.UP * .3, Color("ffc684"), 12, 8.)

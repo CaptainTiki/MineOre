@@ -1,0 +1,126 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://ui/Report.gd" id="report"]
+[ext_resource type="Script" path="res://ui/Hud.gd" id="hud"]
+[ext_resource type="Script" path="res://systems/Swarm.gd" id="swarm"]
+[ext_resource type="Script" path="res://systems/Effects.gd" id="fx"]
+[ext_resource type="Script" path="res://systems/Arsenal.gd" id="guns"]
+[ext_resource type="Script" path="res://Game.gd" id="game"]
+[ext_resource type="PackedScene" path="res://scenes/Terrain.tscn" id="terrain"]
+[ext_resource type="PackedScene" path="res://scenes/Pilot.tscn" id="pilot"]
+[ext_resource type="AudioStream" path="res://sound/BreakAtmosphere.ogg" id="music"]
+
+[ext_resource type="AudioStream" path="res://sound/Promotion.wav" id="level"]
+
+[ext_resource type="PackedScene" path="res://scenes/Field.tscn" id="field"]
+[ext_resource type="Script" path="res://systems/Audio.gd" id="sfx"]
+[ext_resource type="AudioStream" path="res://sound/Drill.wav" id="sndDrill"]
+[ext_resource type="AudioStream" path="res://sound/Crack.wav" id="sndCrack"]
+[ext_resource type="AudioStream" path="res://sound/Latch.wav" id="sndLatch"]
+[ext_resource type="AudioStream" path="res://sound/Pickup.wav" id="sndPickup"]
+[ext_resource type="AudioStream" path="res://sound/Blast.wav" id="sndBlast"]
+[ext_resource type="AudioStream" path="res://sound/Drop.wav" id="sndDrop"]
+[ext_resource type="AudioStream" path="res://sound/Jet.wav" id="sndJet"]
+[ext_resource type="AudioStream" path="res://sound/Slug.wav" id="sndSlug"]
+[ext_resource type="AudioStream" path="res://sound/Arc.wav" id="sndArc"]
+[ext_resource type="AudioStream" path="res://sound/Hurt.wav" id="sndHurt"]
+[ext_resource type="AudioStream" path="res://sound/Sweep.wav" id="sndSweep"]
+[ext_resource type="AudioStream" path="res://sound/Receipt.wav" id="sndReceipt"]
+[node name="Game" type="Node3D"]
+script=ExtResource("game")
+[node name="Terrain" parent="." instance=ExtResource("terrain")]
+[node name="Pilot" parent="." instance=ExtResource("pilot")]
+[node name="Camera" type="Camera3D" parent="."]
+current=true
+fov=66.0
+near=0.12
+far=440.0
+[node name="Music" type="AudioStreamPlayer" parent="."]
+stream=ExtResource("music")
+volume_db=-5.0
+
+[node name="LevelUp" type="AudioStreamPlayer" parent="."]
+stream=ExtResource("level")
+volume_db=-2.0
+
+[node name="Swarm" type="Node3D" parent="."]
+script=ExtResource("swarm")
+[node name="Effects" type="Node3D" parent="."]
+script=ExtResource("fx")
+[node name="Arsenal" type="Node3D" parent="."]
+script=ExtResource("guns")
+[node name="Blades" type="MultiMeshInstance3D" parent="Arsenal"]
+
+[node name="Field" parent="." instance=ExtResource("field")]
+[node name="Audio" type="Node" parent="."]
+script=ExtResource("sfx")
+
+[node name="Overlay" type="CanvasLayer" parent="."]
+[node name="Hud" type="Control" parent="Overlay"]
+layout_mode=3
+anchors_preset=15
+anchor_right=1.0
+anchor_bottom=1.0
+grow_horizontal=2
+grow_vertical=2
+mouse_filter=2
+script=ExtResource("hud")
+
+[node name="Report" type="Control" parent="Overlay"]
+visible=false
+layout_mode=3
+anchors_preset=15
+anchor_right=1.0
+anchor_bottom=1.0
+grow_horizontal=2
+grow_vertical=2
+mouse_filter=2
+script=ExtResource("report")
+
+[node name="Drill" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndDrill")
+volume_db=-11
+
+[node name="Crack" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndCrack")
+volume_db=-8
+
+[node name="Latch" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndLatch")
+volume_db=-12
+
+[node name="Pickup" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndPickup")
+volume_db=-20
+
+[node name="Blast" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndBlast")
+volume_db=-15
+
+[node name="Drop" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndDrop")
+volume_db=-6
+
+[node name="Jet" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndJet")
+volume_db=-14
+
+[node name="Slug" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndSlug")
+volume_db=-18
+
+[node name="Arc" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndArc")
+volume_db=-20
+
+[node name="Hurt" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndHurt")
+volume_db=-11
+
+[node name="Sweep" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndSweep")
+volume_db=-19
+
+[node name="Receipt" type="AudioStreamPlayer" parent="Audio"]
+stream=ExtResource("sndReceipt")
+volume_db=-11

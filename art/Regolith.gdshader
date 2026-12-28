@@ -1,0 +1,32 @@
+shader_type spatial;
+render_mode cull_disabled;
+uniform vec3 rock : source_color;
+uniform vec3 grit : source_color;
+uniform vec3 vein : source_color;
+uniform int biome=0;
+varying vec3 pos;
+float hash(vec2 p){
+ vec3 t=fract(p.xyx*vec3(.1031,.103,.0973));
+ t+=dot(t,t.yzx+33.33);
+ return fract((t.x+t.y)*t.z);
+}
+void vertex(){pos=VERTEX;}
+void fragment(){
+ vec3 n=normalize(cross(dFdy(VERTEX),dFdx(VERTEX)));
+ if(dot(n,VIEW)<0.)n=-n;
+ NORMAL=n;
+ vec3 w=(INV_VIEW_MATRIX*vec4(n,0.)).xyz;
+ vec2 q=floor(pos.xz*6.);
+ float grain=hash(q);
+ float patch=hash(floor(q/3.));
+ float slope=1.-smoothstep(.71,.985,w.y);
+ float shade=clamp(COLOR.r*.94+grain*.092+patch*.108-.038-slope*.78,0.,1.);
+ vec3 ground=mix(rock,grit,shade*shade);
+ ground*=.77+.17*grain+.18*step(.9,patch)+.19*step(.981,grain);
+ float f=abs(COLOR.g-.52+(patch-.5)*.019);
+ float fleck=(.11+.51*step(.8,grain))*smoothstep(.022,.008,f);
+ if(biome==1 || biome==3)fleck+=.71*smoothstep(.009,.003,f);
+ ALBEDO=ground;
+ ROUGHNESS=biome==2?.44:.89;
+ EMISSION=ground*.065+vein*fleck*smoothstep(.994,1.,w.y);
+}

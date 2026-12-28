@@ -1,0 +1,115 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://systems/Pilot.gd" id="pilot"]
+[ext_resource type="ArrayMesh" path="res://art/Suit.res" id="Suit"]
+[ext_resource type="ArrayMesh" path="res://art/Helmet.res" id="Helmet"]
+[ext_resource type="ArrayMesh" path="res://art/LifePack.res" id="LifePack"]
+[ext_resource type="ArrayMesh" path="res://art/ArmL.res" id="ArmL"]
+[ext_resource type="ArrayMesh" path="res://art/ArmR.res" id="ArmR"]
+[ext_resource type="ArrayMesh" path="res://art/LegL.res" id="LegL"]
+[ext_resource type="ArrayMesh" path="res://art/LegR.res" id="LegR"]
+[ext_resource type="ArrayMesh" path="res://art/Boot.res" id="Boot"]
+[ext_resource type="ArrayMesh" path="res://art/Rig0.res" id="Rig0"]
+[ext_resource type="ArrayMesh" path="res://art/Rig1.res" id="Rig1"]
+[ext_resource type="ArrayMesh" path="res://art/Rig2.res" id="Rig2"]
+[ext_resource type="ArrayMesh" path="res://art/Rig3.res" id="Rig3"]
+[ext_resource type="ArrayMesh" path="res://art/Rig4.res" id="Rig4"]
+[ext_resource type="ArrayMesh" path="res://art/Rig5.res" id="Rig5"]
+
+[ext_resource type="ArrayMesh" path="res://art/Rig6.res" id="Rig6"]
+[ext_resource type="ArrayMesh" path="res://art/Rig7.res" id="Rig7"]
+[node name="Pilot" type="Node3D"]
+script=ExtResource("pilot")
+
+[node name="Body" type="Node3D" parent="."]
+
+[node name="Suit" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("Suit")
+visible=true
+
+[node name="LifePack" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("LifePack")
+visible=true
+
+[node name="Helmet" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,1.62,0)
+mesh=ExtResource("Helmet")
+visible=true
+
+[node name="ArmL" type="MeshInstance3D" parent="Body"]
+position=Vector3(-0.446,1.55,0)
+mesh=ExtResource("ArmL")
+visible=true
+
+[node name="LegL" type="MeshInstance3D" parent="Body"]
+position=Vector3(-0.175,0.94,0)
+mesh=ExtResource("LegL")
+visible=true
+
+[node name="Boot" type="MeshInstance3D" parent="Body/LegL"]
+position=Vector3(0,-0.4,0)
+mesh=ExtResource("Boot")
+visible=true
+
+[node name="ArmR" type="MeshInstance3D" parent="Body"]
+position=Vector3(0.446,1.55,0)
+mesh=ExtResource("ArmR")
+visible=true
+
+[node name="LegR" type="MeshInstance3D" parent="Body"]
+position=Vector3(0.175,0.94,0)
+mesh=ExtResource("LegR")
+visible=true
+
+[node name="Boot" type="MeshInstance3D" parent="Body/LegR"]
+position=Vector3(0,-0.4,0)
+mesh=ExtResource("Boot")
+visible=true
+
+[node name="Rig0" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("Rig0")
+visible=false
+
+[node name="Rig1" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("Rig1")
+visible=false
+
+[node name="Rig2" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("Rig2")
+visible=false
+
+[node name="Rig3" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("Rig3")
+visible=false
+
+[node name="Rig4" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("Rig4")
+visible=false
+
+[node name="Rig5" type="MeshInstance3D" parent="Body"]
+position=Vector3(0,0,0)
+mesh=ExtResource("Rig5")
+visible=false
+
+[node name="Fill" type="OmniLight3D" parent="."]
+position=Vector3(0,2.56,1.2)
+light_color=Color(0.49,0.82,1,1)
+light_energy=2.8
+omni_range=5.8
+omni_attenuation=1.38
+
+
+[node name="Rig6" type="MeshInstance3D" parent="Body"]
+mesh=ExtResource("Rig6")
+visible=false
+
+[node name="Rig7" type="MeshInstance3D" parent="Body"]
+mesh=ExtResource("Rig7")
+visible=false

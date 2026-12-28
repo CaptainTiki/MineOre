@@ -1,0 +1,62 @@
+[gd_scene format=3]
+[ext_resource type="Script" path="res://systems/Field.gd" id="logic"]
+[ext_resource type="ArrayMesh" path="res://art/PodBase.res" id="PodBase"]
+[ext_resource type="ArrayMesh" path="res://art/PodCap.res" id="PodCap"]
+[ext_resource type="ArrayMesh" path="res://art/PodDoor.res" id="PodDoor"]
+[ext_resource type="ArrayMesh" path="res://art/Drone.res" id="Drone"]
+[ext_resource type="ArrayMesh" path="res://art/LifePack.res" id="LifePack"]
+[ext_resource type="ArrayMesh" path="res://art/Pad.res" id="Pad"]
+[ext_resource type="ArrayMesh" path="res://art/Courier.res" id="Courier"]
+[node name="Field" type="Node3D"]
+script=ExtResource("logic")
+[node name="Veins" type="Node3D" parent="."]
+[node name="Plants" type="Node3D" parent="."]
+[node name="Pod" type="Node3D" parent="."]
+
+[node name="Base" type="MeshInstance3D" parent="Pod"]
+mesh=ExtResource("PodBase")
+
+
+[node name="Cap" type="MeshInstance3D" parent="Pod"]
+mesh=ExtResource("PodCap")
+position=Vector3(0,3.05,0)
+[node name="Side0" type="Node3D" parent="Pod"]
+rotation_degrees=Vector3(0,0,0)
+
+[node name="Panel" type="MeshInstance3D" parent="Pod/Side0"]
+mesh=ExtResource("PodDoor")
+position=Vector3(0,0.31,1.05)
+[node name="Side1" type="Node3D" parent="Pod"]
+rotation_degrees=Vector3(0,90,0)
+
+[node name="Panel" type="MeshInstance3D" parent="Pod/Side1"]
+mesh=ExtResource("PodDoor")
+position=Vector3(0,0.31,1.05)
+[node name="Side2" type="Node3D" parent="Pod"]
+rotation_degrees=Vector3(0,180,0)
+
+[node name="Panel" type="MeshInstance3D" parent="Pod/Side2"]
+mesh=ExtResource("PodDoor")
+position=Vector3(0,0.31,1.05)
+[node name="Side3" type="Node3D" parent="Pod"]
+rotation_degrees=Vector3(0,270,0)
+
+[node name="Panel" type="MeshInstance3D" parent="Pod/Side3"]
+mesh=ExtResource("PodDoor")
+position=Vector3(0,0.31,1.05)
+
+[node name="Pad" type="MeshInstance3D" parent="."]
+mesh=ExtResource("Pad")
+
+
+[node name="Ship" type="MeshInstance3D" parent="Pad"]
+mesh=ExtResource("Courier")
+
+
+[node name="Drone" type="MeshInstance3D" parent="."]
+mesh=ExtResource("Drone")
+
+
+[node name="Pack" type="MeshInstance3D" parent="."]
+mesh=ExtResource("LifePack")
+

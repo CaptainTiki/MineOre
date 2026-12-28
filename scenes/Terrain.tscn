@@ -1,0 +1,44 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://systems/Terrain.gd" id="terrain"]
+[ext_resource type="Shader" path="res://art/Orbital.gdshader" id="sky"]
+
+[sub_resource type="ShaderMaterial" id="sky_mat"]
+shader=ExtResource("sky")
+[sub_resource type="Sky" id="sky"]
+sky_material=SubResource("sky_mat")
+radiance_size=0
+
+[sub_resource type="Environment" id="land"]
+background_mode=2
+sky=SubResource("sky")
+ambient_light_source=2
+ambient_light_energy=0.64
+reflected_light_source=1
+tonemap_mode=2
+tonemap_exposure=1.0
+tonemap_white=3.6
+glow_enabled=true
+glow_intensity=0.94
+glow_blend_mode=0
+glow_bloom=0.08
+glow_hdr_threshold=0.83
+glow_hdr_scale=1.8
+fog_enabled=true
+fog_sky_affect=0.015
+fog_light_energy=0.78
+fog_density=0.006
+
+[node name="Terrain" type="Node3D"]
+script=ExtResource("terrain")
+[node name="World" type="WorldEnvironment" parent="."]
+environment=SubResource("land")
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation_degrees=Vector3(-32,-41,0)
+light_energy=1.68
+shadow_enabled=true
+directional_shadow_max_distance=69.0
+directional_shadow_fade_start=0.72
+[node name="Ground" type="MeshInstance3D" parent="."]
+cast_shadow=0
+

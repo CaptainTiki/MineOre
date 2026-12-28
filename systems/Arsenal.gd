@@ -1,0 +1,321 @@
+extends Node3D
+
+signal killed(bug, blast)
+signal impact(p: Vector3, amount: int, crit: bool)
+signal hit_ground(p: Vector3, radius: float)
+signal cue(kind: String)
+signal shock(force: float)
+const CYAN = Color("78faff")
+const GOLD = Color("ff9f27")
+const PINK = Color("ff44ab")
+const MINT = Color("52ffbe")
+const PROC = ["Fission", "Echo chamber", "Supernova"]
+const SAW = preload("res://art/Saw.res")
+var kit
+var stats
+var pilot
+var land
+var swarm
+var fx
+var cd = []
+var power_time = 0.
+var recovery = 0.
+var rockets = []
+var delayed = []
+var spin = 0.
+var saws: MultiMesh
+
+
+func _ready():
+	saws = MultiMesh.new()
+	saws.transform_format = MultiMesh.TRANSFORM_3D
+	saws.mesh = SAW
+	saws.instance_count = 32
+	saws.visible_instance_count = 0
+	$Blades.multimesh = saws
+
+
+func reset(g):
+	kit = g.kit
+	stats = g.stats
+	pilot = g.hero
+	land = g.land
+	swarm = g.swarm
+	fx = g.fx
+	cd = [0., .22, .13, .31, .22, .16, .2, 0.]
+	rockets.clear()
+	delayed.clear()
+	power_time = 0.
+	recovery = 0.
+	spin = 0.
+	saws.visible_instance_count = 0
+
+
+func boost():
+	if recovery > 0.:
+		return
+	stats.od_uses += 1
+	recovery = 13.
+	power_time = 3.8
+	fx.pulse(pilot.position + Vector3.UP * .75, CYAN, 7.)
+	fx.burst(pilot.position + Vector3.UP, CYAN, 26, 6.)
+	cue.emit("Receipt")
+	shock.emit(.1)
+
+
+func schedule(wait, p, r, amount, tint, id):
+	if delayed.size() < 256:
+		delayed.append([wait, p, r, amount, tint, id])
+
+
+func hit(b, amount, id, blast = false):
+	if b.hp <= 0.:
+		return
+	var chance = kit.critical(id) if id < 8 else .095
+	var factor = kit.critical_power(id) if id < 8 else 1.85
+	var tiers = floori(chance) + int(randf() < fposmod(chance, 1.))
+	var damage = amount * (1. + (factor - 1.) * tiers)
+	var effective = minf(damage, b.hp)
+	b.hp -= damage
+	stats.record(id, effective, damage, tiers > 0, b.hp <= 0.)
+	b.flash = 1.
+	var p = b.center()
+	b.drift = (b.p - pilot.position).normalized() * (5. if blast else 1.)
+	impact.emit(p, roundi(damage), tiers > 0)
+	var blood = Color(swarm.BLOOD[b.kind])
+	if b.hp > 0.:
+		fx.burst(p, blood, 3, 2.7)
+		return
+	fx.splatter(p, blood, b.size, land)
+	fx.fragments(p, blood, b.size)
+	fx.burst(p, blood, 17, 5.4 + b.size)
+	kit.track_kill()
+	killed.emit(b, blast)
+	var n = kit.stacks(kit.FISSION)
+	if n and randf() < 1. - pow(.67, n):
+		schedule(
+			.13,
+			p,
+			(4.7 + .55 * n) * (1. + kit.value(8)),
+			(39. + 12. * n) * kit.power(),
+			Color("a7ff34"),
+			8
+		)
+	var novas = kit.stacks(kit.NOVA)
+	if novas and kit.scored % 12 == 0:
+		schedule(.19, p, 12. + novas * 2., 200. * novas * kit.power(), GOLD, 10)
+
+
+func explode(p, r, damage, tint, id):
+	fx.flash(p, tint, r)
+	fx.pulse(p, tint, r)
+	fx.burst(p, tint, 20, 9.)
+	if p.distance_squared_to(pilot.position) < 500.:
+		shock.emit(.065)
+	hit_ground.emit(p, r)
+	cue.emit("Blast")
+	for b in swarm.bugs:
+		if b.hp > 0. and b.center().distance_to(p) <= r + b.size * .5:
+			hit(b, damage, id, true)
+	var echo = kit.stacks(kit.ECHO)
+	if echo and id in [1, 3, 4]:
+		schedule(.35, p, r * 1.14, damage * (.45 + .2 * echo), tint, 9)
+
+
+func bolt(a: Vector3, b: Vector3):
+	var last = a
+	var count = clampi(int(a.distance_to(b) * 1.6), 3, 19)
+	for i in range(1, count + 1):
+		var q = a.lerp(b, float(i) / count)
+		if i < count:
+			q += Vector3(randf() - .5, randf() - .5, randf() - .5) * 1.12
+		fx.beam(last, q, Color("158bff"), .155, .16)
+		fx.beam(last + Vector3.UP * .065, q + Vector3.UP * .065, Color("e1fbff"), .08, .13)
+		last = q
+
+
+# Aim is the horizontal camera heading. Directional guns assist with elevation
+# only inside their firing arc. Nearest guns are independent of that heading.
+func fire(id: int, aim: Vector3):
+	var from = pilot.position + Vector3.UP * 1.32
+	var radius = kit.reach(id, power_time > 0.)
+	var size = kit.size(id)
+	var cone = -1.
+	if id == 5:
+		cone = .952
+	if id == 6:
+		cone = cos(minf(PI, size))
+	var b = swarm.target(from, radius, [], aim, cone, id == 3)
+	if not b:
+		return
+	cd[id] = 1. / kit.rate(id, power_time > 0.)
+	var shots = kit.count(id)
+	var count = floori(shots) + int(randf() < fposmod(shots, 1.))
+	var p = b.center()
+	var muzzle = pilot.muzzle(id, p)
+	var raw = kit.damage(id)
+	stats.salvos[id] += 1
+	var seen = []
+	var color = Color(kit.COLORS[id])
+	cue.emit(["Slug", "Jet", "Arc", "Arc", "Sweep", "Slug", "Sweep", "Sweep"][id])
+	match id:
+		0:
+			for i in count:
+				var mark = b if i == 0 else swarm.target(from, radius, seen)
+				if mark == null and b.hp > 0.:
+					mark = b
+				if not mark:
+					break
+				seen.append(mark)
+				fx.beam(muzzle + Vector3.UP * i * .045, mark.center(), CYAN, size * .52, .104)
+				fx.orb(muzzle, Color("bdffff"), .29)
+				hit(mark, raw, id)
+				# Enlarged projectiles can clip adjacent bugs.
+				if size > .14:
+					for other in swarm.bugs:
+						if (
+							other != mark
+							and other.hp > 0.
+							and other.center().distance_to(from) <= radius
+							and other.center().distance_to(mark.center()) < size * 3. + .3
+						):
+							hit(other, raw * .5, id)
+		1:
+			for i in count:
+				var mark = b if i == 0 else swarm.target(from, radius, seen)
+				if not mark:
+					mark = b
+				seen.append(mark)
+				var v = Vector3(randf_range(-13., 13.), randf_range(14., 22.), randf_range(-10., 10.))
+				rockets.append([muzzle, v, mark, 0., mark.center(), raw, size, from, radius])
+		2:
+			for i in count:
+				if not b:
+					break
+				p = b.center()
+				bolt(muzzle, p)
+				seen.append(b)
+				hit(b, raw, id)
+				muzzle = p
+				b = swarm.target(p, size, seen)
+		3:
+			var top = p + Vector3(3., 70., 1.)
+			fx.beam(top, p, PINK, 1.24, .46)
+			fx.beam(top, p + Vector3(0, 0, .48), Color("ffe0ec"), .61, .43)
+			for i in 4:
+				var d = Vector3.RIGHT.rotated(Vector3.UP, PI * .5 * i) * 1.94
+				fx.beam(top + d, p + d, PINK, .064, .65)
+			explode(p, size, raw, PINK, id)
+		4:
+			explode(from, radius, raw, MINT, id)
+		5:
+			for i in count:
+				var mark = b if i == 0 else swarm.target(from, radius, seen, aim, cone)
+				if not mark:
+					mark = b
+				seen.append(mark)
+				var dir = (mark.center() - muzzle).normalized()
+				var offset = muzzle - from
+				var along = offset.dot(dir)
+				var end = (
+					muzzle
+					+ (
+						dir
+						* (
+							sqrt(maxf(0., along * along + radius * radius - offset.length_squared()))
+							- along
+						)
+					)
+				)
+				fx.beam(muzzle, end, color, .33, .219)
+				fx.beam(muzzle, end + Vector3.UP * .12, Color("ffffef"), .135, .13)
+				for other in swarm.bugs:
+					var d = other.center() - muzzle
+					if (
+						other.hp > 0.
+						and other.center().distance_to(from) <= radius
+						and d.dot(dir) > 0.
+						and d.cross(dir).length() < other.size + size
+					):
+						hit(other, raw, id)
+				hit_ground.emit(mark.center(), size + 1.)
+			shock.emit(.11)
+		6:
+			var last = muzzle
+			for i in 17:
+				var arc = minf(size, PI)
+				var dir = aim.rotated(Vector3.UP, lerpf(-arc, arc, i / 16.))
+				var q = from + dir * radius
+				fx.beam(last, q, MINT, .23, .18)
+				if i % 4 == 0:
+					fx.beam(muzzle, q, CYAN, .07, .15)
+				last = q
+			for other in swarm.bugs:
+				var d = other.center() - from
+				if d.length() > radius:
+					continue
+				d.y = 0.
+				if d.normalized().dot(aim) >= cone:
+					hit(other, raw, id)
+			hit_ground.emit(from + aim * radius * .55, radius * .57)
+
+
+func orbit(dt):
+	var p = pilot.position
+	var radius = kit.reach(7, power_time > 0.)
+	var size = kit.size(7)
+	var speed = kit.rate(7, power_time > 0.)
+	var n = mini(32, int(kit.count(7)))
+	var prev = spin
+	spin += dt * TAU * speed
+	if floori(spin / TAU) > floori(prev / TAU):
+		stats.salvos[7] += 1
+	saws.visible_instance_count = n
+	for i in n:
+		var d = Vector3.RIGHT.rotated(Vector3.UP, spin + TAU * i / n)
+		var at = land.ground(p + d * radius) + Vector3.UP * .94
+		var tr = Basis(Vector3.UP, -spin * 6.) * Basis(Vector3.RIGHT, .18)
+		saws.set_instance_transform(i, Transform3D(tr.scaled(Vector3.ONE * size), at))
+		fx.beam(p + Vector3.UP * 1.26, at, GOLD, .033, .058)
+		hit_ground.emit(at, size)
+		for b in swarm.bugs:
+			if b.hp <= 0. or b.saw_cooldown > 0.:
+				continue
+			var delta = b.center() - at
+			if delta.length_squared() < pow(size + .62 * b.size + radius * speed * dt, 2.):
+				hit(b, kit.damage(7), 7)
+				b.saw_cooldown = .31 / speed
+				cue.emit("Sweep")
+
+
+func tick(dt, aim):
+	recovery = maxf(0., recovery - dt)
+	stats.od_seconds += minf(dt, power_time)
+	power_time = maxf(0., power_time - dt)
+	for id in kit.weapons:
+		if id == 7:
+			orbit(dt)
+			continue
+		cd[id] -= dt
+		if cd[id] <= 0.:
+			fire(id, aim)
+	for i in range(rockets.size() - 1, -1, -1):
+		var m = rockets[i]
+		m[3] += dt
+		if m[2].hp > 0.:
+			m[4] = m[7] + (m[2].center() - m[7]).limit_length(m[8])
+		var d = m[4] - m[0]
+		m[1] = m[1].lerp(d.normalized() * 52., clampf(dt * (.3 if m[3] < .18 else 17.), 0., 1.))
+		var prev = m[0]
+		m[0] += m[1] * dt
+		fx.beam(prev, m[0], GOLD, .11, .145)
+		fx.orb(m[0], Color("fff4a8"), .43)
+		if (d.length() < maxf(1., dt * 53.) and m[3] > .14) or m[3] > .9 + m[8] / 50.:
+			explode(m[4], m[6], m[5], GOLD, 1)
+			rockets.remove_at(i)
+	for i in range(delayed.size() - 1, -1, -1):
+		var e = delayed[i]
+		e[0] -= dt
+		if e[0] <= 0.:
+			delayed.remove_at(i)
+			explode(e[1], e[2], e[3], e[4], e[5])
