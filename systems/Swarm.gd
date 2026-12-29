@@ -153,8 +153,11 @@ func place(land, hero, forward, i, rush = false):
 	var dist = rng.randf_range(22., 32.) if rush else rng.randf_range(14., 23.)
 	var offset = forward.rotated(Vector3.UP, angle) * dist
 	var p = hero + offset
-	if Vector2(p.x, p.z).length() > 140.:
+	if Vector2(p.x, p.z).length() > land.RADIUS:
 		p = hero - offset
+		# At the edge a nearly tangential offset can miss on both sides.
+		if Vector2(p.x, p.z).length() > land.RADIUS:
+			p = hero - Vector3(hero.x, 0., hero.z).normalized() * dist
 	add(p, species(i), land)
 
 

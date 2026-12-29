@@ -1,8 +1,9 @@
 extends Node3D
 
-const RADIUS = 139.0
+const RADIUS = 195.0
 const STEP = 2.5
-const WIDTH = 161
+# Leave room for the berm and the scenery outside the playable boundary.
+const WIDTH = 2 * ceili((RADIUS + 60.) / STEP) + 1
 const HALF = (WIDTH - 1) / 2
 const MAX_SLOPE = .82
 const LANDING = Vector2(0, 38)
@@ -22,6 +23,8 @@ var mesas = []
 var tree_sites: Array[Vector3] = []
 var ore_sites: Array[Vector3] = []
 var pad_sites: Array[Vector3] = []
+var trails := AStarGrid2D.new()
+var tree_patches: Dictionary[Vector2i, Vector3] = {}
 
 
 # Each mesa has a broad walkable cap, a broken rim and a ramp cut into
@@ -82,6 +85,16 @@ func lay_out_mesas():
 	var shoulder := Vector2(-crossing.direction * rng.randf_range(37., 45.), 26.)
 	mesas.append(Mesa.new(crossing.center + shoulder.rotated(tilt), tilt + PI * .5,
 		Vector2(24., 15.), rng.randf_range(8., 11.)))
+	# Offset the outer shelves from the inner ones. The passages between
+	# the first mesas lead to new ramps, with room to go around either side.
+	for i in 7:
+		var angle := TAU * (i + .5) / 7. + phase + rng.randf_range(-.14, .14)
+		var at := Vector2.from_angle(angle) * rng.randf_range(150., 163.)
+		var heading := angle + PI / 2. + rng.randf_range(-.7, .7)
+		var size := Vector2(rng.randf_range(30., 46.), rng.randf_range(16., 23.))
+		var shelf := Mesa.new(at, heading, size, rng.randf_range(10., 21.), size.x > 38.)
+		shelf.direction = 1. if rng.randf() < .5 else -1.
+		mesas.append(shelf)
 
 
 func relief(p: Vector2, detail: float) -> float:
@@ -255,6 +268,7 @@ func camera_point(anchor: Vector3, desired: Vector3) -> Vector3:
 # more level ground around mining rings and the freight rocket than trees.
 func find_sites():
 	tree_sites.clear()
+	tree_patches.clear()
 	ore_sites.clear()
 	pad_sites.clear()
 	var walkable := PackedByteArray()
@@ -262,6 +276,13 @@ func find_sites():
 	walkable.resize(heights.size())
 	level.resize(heights.size())
 	var span := floori(RADIUS / STEP)
+	# Use the same connected cells for site selection and for placing trees
+	# on routes between them. These paths are only queried during generation.
+	trails.region = Rect2i(-span, -span, span * 2, span * 2)
+	trails.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	trails.default_estimate_heuristic = AStarGrid2D.HEURISTIC_OCTILE
+	trails.update()
+	trails.fill_solid_region(trails.region, true)
 	for z in range(-span, span):
 		for x in range(-span, span):
 			if Vector2(x + .5, z + .5).length() * STEP > RADIUS - 2.:
@@ -285,17 +306,36 @@ func find_sites():
 		# Sample every other cell. A 5m lattice is finer than any resource spacing.
 		var x := cell % WIDTH
 		var z := cell / WIDTH
+		var at := Vector2i(x - HALF, z - HALF)
+		trails.set_point_solid(at, false)
 		if x % 2 or z % 2 or not level[cell]:
 			continue
 		var p := ground(Vector3(x - HALF + .5, 0., z - HALF + .5) * STEP)
 		if not level_ring(level, cell, 1):
 			continue
 		tree_sites.append(p)
+		# The centers of adjacent cells are within pickup range.
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				tree_patches[at + Vector2i(dx, dz)] = p
 		if not level_ring(level, cell, 2):
 			continue
 		ore_sites.append(p)
 		if level_ring(level, cell, 3):
 			pad_sites.append(p)
+
+
+func tree_on_route(a: Vector3, b: Vector3) -> Vector3:
+	var start := Vector2i(floori(a.x / STEP), floori(a.z / STEP))
+	var finish := Vector2i(floori(b.x / STEP), floori(b.z / STEP))
+	var path := trails.get_id_path(start, finish)
+	# Favor the middle of the crossing, moving off a steep ramp if needed.
+	var middle := path.size() / 2
+	for offset in range(middle / 2):
+		for cell in [path[middle - offset], path[middle + offset]]:
+			if tree_patches.has(cell):
+				return tree_patches[cell]
+	return Vector3.INF
 
 
 static func level_ring(level: PackedByteArray, cell: int, radius: int) -> bool:
@@ -324,15 +364,17 @@ func batch(id: String, transforms: Array):
 
 func scatter_detail():
 	# Partition the scatter into cells so whole patches can be culled together.
-	for ix in range(-3, 3):
-		for iz in range(-3, 3):
+	var limit := RADIUS + 11.
+	var cells := ceili(limit / 54.)
+	for ix in range(-cells, cells):
+		for iz in range(-cells, cells):
 			for species in range(5):
 				var transforms = []
 				var count = [122, 21, 0, 0, 29][species]
 				for j in count:
 					var x = (ix + rng.randf()) * 54.
 					var z = (iz + rng.randf()) * 54.
-					if x * x + z * z > 22500.:
+					if x * x + z * z > limit * limit:
 						continue
 					if gradient_at(x, z).length_squared() > MAX_SLOPE * MAX_SLOPE:
 						continue
@@ -361,7 +403,7 @@ func build_horizon():
 	var shapes = []
 	for i in 198:
 		var a = rng.randf() * TAU
-		var r = rng.randf_range(164, 223)
+		var r = RADIUS + rng.randf_range(25., 84.)
 		var p = Vector3(cos(a) * r, 0, sin(a) * r)
 		var width = rng.randf_range(7., 25.)
 		var h = (1. + sin(a * 8.) * .28) * rng.randf_range(10., 30.)
@@ -370,7 +412,7 @@ func build_horizon():
 	var forms = []
 	for i in 85:
 		var a = rng.randf() * TAU
-		var p = Vector3(cos(a), 0, sin(a)) * rng.randf_range(145, 162)
+		var p = Vector3(cos(a), 0, sin(a)) * (RADIUS + rng.randf_range(6., 23.))
 		forms.append(
 			Transform3D(Basis(Vector3.UP, a).scaled(Vector3(5, rng.randf_range(3., 11.), 5)), ground(p))
 		)

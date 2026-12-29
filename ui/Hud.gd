@@ -38,7 +38,7 @@ func front():
 	word("MINEORE INDUSTRIES   /   FIRST SHIFT", x + 65, y - 1, 16, GOLD, TYPE)
 	word("MINEORE", x - 4, y + 115, 147, PAPER, TITLE)
 	word("PROBLEMS", x - 4, y + 218, 147, GOLD, TITLE)
-	word("15 minutes of oxygen. Make it their problem.", x + 2, y + 264, 21, PAPER)
+	word("%d minutes of oxygen. Make it their problem." % (game.AIR / 60.), x + 2, y + 264, 21, PAPER)
 	var a = h * .583 if tall else y + 309.
 	var span = 492.
 	backing(x, a, span, 139)
@@ -145,7 +145,7 @@ func radar(x, y):
 				0:
 					draw_circle(b, 1.6, BLUE)
 				1:
-					paint_cross(b, 4.6, ICE)
+					paint_cross(b, 6.5 if g.air <= g.LOW_AIR else 4.6, ICE)
 				2:
 					glyph(0, b, 6., GOLD)
 				3:
@@ -228,11 +228,9 @@ func flight():
 			if v.progress > 0.:
 				label += "  %d%%" % clampi(roundi(v.progress * 100.), 1, 99)
 			world_mark(v.p + Vector3.UP * (v.height + .6), label, GOLD)
-	for v in g.field.depleted:
-		if g.hero.position.distance_to(v.p) < 27.:
-			world_mark(v.p + Vector3.UP * 1.6, "REGROWS  " + timer(v.remaining), PAPER)
+	var reveal = g.field.SCANNER if g.air <= g.LOW_AIR else 20.
 	for v in g.field.plants:
-		if g.hero.position.distance_to(v.p) < 16.:
+		if g.hero.position.distance_to(v.p) < reveal:
 			world_mark(v.p + Vector3.UP * (v.height + .4), k.tree_label(), ICE)
 	if g.field.found or g.ready_hint:
 		var d = g.field.pad - g.hero.position
@@ -249,16 +247,21 @@ func flight():
 				world_mark(at, "ROCKET  %dm" % ceili(d.length()), ICE)
 	radar(w - 128, 124)
 	backing(26, 26, 271, 100)
-	box(26, 26, 5, 100, BLUE if g.air > 30 else RED)
+	var air_color = RED if g.air <= g.LOW_AIR else BLUE
+	box(26, 26, 5, 100, air_color)
 	word(timer(g.air), 45, 82, 56, PAPER, TITLE)
-	word("O2" if g.air > 0 else "HYPOXIA", 176, 63, 17, BLUE if g.air > 30 else RED, TYPE)
-	word("T+ " + timer(floor(g.elapsed)), 176, 88, 17, SUB, TYPE)
-	bar(46, 102, 230, 6, g.air / g.AIR, BLUE)
+	if g.air <= 0.:
+		word("O2 EMPTY", 176, 63, 17, RED, TYPE)
+		word("-%.1f HP/s" % g.oxygen_drain(), 176, 88, 17, PAPER, TYPE)
+	else:
+		word("LOW O2" if g.air <= g.LOW_AIR else "O2", 176, 63, 17, air_color, TYPE)
+		word("T+ " + timer(floor(g.elapsed)), 176, 88, 17, SUB, TYPE)
+	bar(46, 102, 230, 6, g.air / g.AIR, air_color)
 	backing(26, 134, 271, 78)
 	glyph(0, Vector2(53, 162), 11, GOLD)
 	word("%d ORE" % g.ore, 74, 173, 32, GOLD, TITLE)
-	if g.field.veins.is_empty() and not g.field.depleted.is_empty():
-		word("ORE " + timer(g.field.next_respawn()), 277, 170, 16, GOLD, TYPE, 2)
+	if g.field.veins.is_empty() and g.field.shards.is_empty():
+		word("ALL MINED", 277, 170, 16, GOLD, TYPE, 2)
 	else:
 		var credit = String.num(g.progress, 2).trim_suffix(".0")
 		word("%s / %d" % [credit, k.BONUS_COST], 277, 170, 16, SUB, TYPE, 2)
@@ -300,7 +303,7 @@ func flight():
 		mid(prompt, h * .63 + 36, 24, ICE)
 	elif g.elapsed < 13 and not guarding:
 		backing(w * .5 - 279, h - 194, 558, 48)
-		mid("Cross gold rings to drill. Touch cyan trees for O2.", h - 163, 17, PAPER)
+		mid("Cross gold rings to drill. Pass near trees for O2.", h - 163, 17, PAPER)
 	var y = h - 101.
 	backing(26, y, 271, 74)
 	word("+  %d / %d HP" % [ceili(g.hp), ceili(k.maximum())], 45, y + 33, 22)
@@ -574,14 +577,16 @@ func pause_page():
 		rows.append_array(
 			[
 				["GOLD DIAMOND", "Drill, shoot, blast or hit ore at %d+ m/s." % g.field.SHATTER_SPEED],
-				["ORE REGROWTH", "5–10 ore every %ds on mesas, %ds below." % [
-					g.field.MESA_RESPAWN, g.field.VEIN_RESPAWN]],
-				["CYAN CROSS", "Break a tree for %s." % g.kit.tree_label()]
+				["ORE VEINS", "%d sites, %d–%d ore each. Mine each site once." % [
+					g.field.VEIN_COUNT, g.field.MIN_ORE, g.field.MAX_ORE]],
+				["CYAN CROSS", "Pass within %dm of a tree for %s." % [g.field.TREE_REACH, g.kit.tree_label()]],
+				["EMPTY TANK", "HP drains and healing stops until refilled."]
 			]
 		)
 	for i in rows.size():
-		word(rows[i][0], x, y + 133 + i * 35, 16, BLUE, TYPE)
-		word(rows[i][1], x + 211, y + 133 + i * 35, 18, PAPER)
+		var at = y + 133 + i * (39 if g.dev else 32)
+		word(rows[i][0], x, at, 16, BLUE, TYPE)
+		word(rows[i][1], x + 211, at, 18, PAPER)
 	button("resume", x, y + 518, 624, 54, "Resume", "ESC", true)
 	button("stats", x, y + 582, 303, 54, "Shift report", "TAB")
 	button("home", x + 318, y + 582, 306, 54, "Abandon run")
@@ -594,7 +599,8 @@ func deposit():
 	mid("Defeat the Freight Warden, then return here to launch.", y + 139, 22)
 	mid("Guaranteed epic or legendary drop", y + 179, 18, GOLD, TYPE)
 	button("ship", w * .5 - 229, y + 226, 458, 61, "Challenge the Warden", "E", true)
-	button("stay", w * .5 - 229, y + 298, 458, 57, "Keep mining", "ESC")
+	var stay = "Stay on site" if game.field.veins.is_empty() else "Keep mining"
+	button("stay", w * .5 - 229, y + 298, 458, 57, stay, "ESC")
 
 
 func summary():

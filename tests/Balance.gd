@@ -30,18 +30,23 @@ func check_layouts():
 	var rolls = {}
 	for i in 64:
 		field.place(i * 7919, game.land, game.fx, height)
-		check(field.veins.size() == 10 and field.plants.size() == 24, "Resource count")
+		check(field.veins.size() == 20 and field.plants.size() == 24, "Resource count")
 		var nearby = 0
+		var outer = 0
 		var positions = []
 		for vein in field.veins:
 			rolls[vein.yield_ore] = true
 			check(vein.yield_ore in range(5, 11), "Ore yield out of range")
 			if horizontal(vein.p, field.START) < field.SCANNER:
 				nearby += 1
+			if horizontal(vein.p, Vector3.ZERO) > 139.:
+				outer += 1
+			check(horizontal(vein.p, Vector3.ZERO) + field.MINE_RANGE < game.land.RADIUS, "Ring inside map")
 			for p in positions:
 				check(horizontal(vein.p, p) >= 52., "Ore spacing")
 			positions.append(vein.p)
 		check(nearby == 1, "Single opening vein")
+		check(outer >= 6, "New terrain contains its own ore")
 		positions.append_array([field.START, field.pad])
 		for tree in field.plants:
 			var bounds = tree.mesh.transform * tree.mesh.get_aabb()
@@ -60,18 +65,23 @@ func check_terrain():
 	# These layouts include narrow rocket clearings and a disconnected sector.
 	for layout in [966518, 78900, 181456, 667740, 473425, 1437]:
 		game.start(false, layout)
-		check(field.veins.size() == 10 and field.plants.size() == 24, "Full resource budget")
+		check(field.veins.size() == field.VEIN_COUNT and field.plants.size() == 24, "Full resource budget")
 		var distance = horizontal(field.START, field.pad)
-		check(distance >= 112. and distance <= 136., "Distant rocket on a level site")
+		check(distance >= 155. and distance <= 190., "Distant rocket on a level site")
 		check(land.ground(field.START) == field.START, "Flat landing")
 		var eye = field.START + Vector3.UP * 3.
 		check(land.clear_line(eye, field.veins[0].p + Vector3.UP * 2.), "First vein visible")
 		var high = 0
+		var stops = []
 		for vein in field.veins:
 			high += int(vein.p.y > 7.)
+			stops.append(vein.p)
 			for p in vein.ring:
 				check(absf(p.y - vein.p.y) < 2., "Mining ring clear of cliffs")
 		check(high > 0, "Ore on higher ground")
+		var paths = field.route_sites(stops + [field.START, field.pad])
+		var on_route = field.plants.filter(func(tree): return paths.has(tree.p))
+		check(on_route.size() >= 12, "At least half the trees are on trails between objectives")
 	# Walk the near ramp on the preview map from its foot onto the cap.
 	var ridge = land.mesas[0]
 	var axis = Vector3(ridge.axis.x, 0., ridge.axis.y)
@@ -215,6 +225,13 @@ func check_waves():
 		check(swarm.spawned == swarm.scheduled + count, "Surge budget across a frame boundary")
 		if wave[0] == 75.:
 			check(swarm.mix[1] > 0 and swarm.mix[2] > 0, "All three types by the second surge")
+	swarm.clear()
+	var edge = Vector3.RIGHT * game.land.RADIUS
+	for i in 128:
+		swarm.place(game.land, edge, Vector3.FORWARD, i, true)
+	for b in swarm.bugs:
+		check(horizontal(b.p, Vector3.ZERO) <= game.land.RADIUS, "Spawns respect the new perimeter")
+		check(horizontal(b.p, edge) >= 21.99, "Edge spawns leave room to evade")
 
 
 func check_impacts():
@@ -366,7 +383,7 @@ func check_harvest():
 	drill_frames(75)
 	check(other.progress == 0., "Abandoned progress decays fully")
 	game.resolve_rewards()
-	check(game.ore == 6 and field.veins.size() == 9, "Leaving and jumping preserve the ore roll")
+	check(game.ore == 6 and field.veins.size() == field.VEIN_COUNT - 1, "Leaving and jumping preserve the ore roll")
 	check(game.state == game.PLAY and game.progress == 6, "Partial vein banks progress")
 	game.credit(7)
 	game.resolve_rewards()
@@ -463,33 +480,79 @@ func check_shots():
 		"Explosion shatters a nearby vein once")
 
 
-func check_respawns():
+func check_finite_ore():
 	game.start(false, 1437)
 	game.deploy()
 	var field = game.field
-	var low = field.veins[0]
-	var mesa = field.veins.filter(func(v): return v.mesa)[0]
-	var reward = low.yield_ore + mesa.yield_ore
-	for v in [low, mesa]:
-		v.progress = .65
+	var sites = field.veins.duplicate()
+	var reward = 0
+	for v in sites:
+		reward += v.yield_ore
 		field.break_vein(v, game.kit)
 		field.break_vein(v, game.kit)
 	field.update_shards(1.2, game.hero.position)
-	check(game.ore == reward and field.depleted.size() == 2, "Each site pays once")
-	field.respawn_veins(74.9)
-	check(not mesa.mesh.visible and is_equal_approx(field.next_respawn(), .1), "Wait for regrowth")
-	field.respawn_veins(.1)
-	check(mesa.mesh.visible and not low.mesh.visible and mesa.progress == 0., "Mesa returns first")
-	check(is_equal_approx(field.next_respawn(), 45.), "Low site still on cooldown")
-	field.respawn_veins(45.)
-	check(field.veins.size() == 10 and field.depleted.is_empty(), "All ten sites reusable")
-	check(game.ore == reward and low.mesh.visible and low.yield_ore in range(5, 11), "Fresh ore roll")
-	reward += mesa.yield_ore
-	field.break_vein(mesa, game.kit)
-	field.update_shards(1.2, game.hero.position)
-	check(game.ore == reward, "Return trip pays the new yield")
+	check(game.ore == reward and field.veins.is_empty(), "Each site pays once")
+	field.tick(360., game.hero, game.kit, 360., game.hero.position)
+	for v in sites:
+		game.hero.place(v.p)
+		game.guns.explosion.emit(v.p + Vector3.UP, 6.)
+		drill_frames(1)
+		check(not v.mesh.visible and field.active == null, "A mined site stays empty")
+	check(field.veins.is_empty() and field.shards.is_empty() and game.ore == reward, "No return harvest")
+	var rolls = floori(float(reward) / game.kit.BONUS_COST)
+	for i in rolls:
+		game.resolve_rewards()
+		game.time = 3.
+		game.roll_tick()
+		game.accept()
+	check(game.bundles == rolls and game.ore == reward, "Finite ore pays all earned bonuses")
 	game.start(false, 1437)
-	check(field.depleted.is_empty() and field.veins.size() == 10, "Reset all sites on restart")
+	check(field.veins.size() == field.VEIN_COUNT and game.ore == 0, "New shift restores sites")
+
+
+func check_oxygen():
+	game.start(false, 1437)
+	game.deploy()
+	var field = game.field
+	var k = game.kit
+	var hero = game.hero
+	check(game.air == 300. and k.tree_oxygen() == 2., "Five minutes plus two seconds per tree")
+	game.hp = 70.
+	var damage = k.damage(game.starter)
+	# Pass beside a tree. Neither endpoint is close enough on its own.
+	var tree = field.plants[0].p
+	hero.place(tree + Vector3(1., 0., 3.95))
+	field.tick(DT, hero, k, 0., tree + Vector3(-1., 0., 3.95))
+	check(game.air == 302. and field.biocount == 1, "Swept pickup banks air above starting supply")
+	for v in field.plants.duplicate():
+		field.harvest(v.p + Vector3.UP, 1.)
+	check(game.air == 348. and game.stats.air_gained == 48., "All 24 trees extend the run once")
+	check(game.hp == 70. and game.xp == 0. and game.ore == 0 and k.damage(game.starter) == damage,
+		"Oxygen gives no direct healing, XP, ore or weapon damage")
+	game.breathe(347.75)
+	k.take(k.card(12))
+	k.grant(k.BOUNTY)
+	k.grant(k.BATTERY)
+	game.breathe(.5)
+	var expected = 70. + k.regen() * .25 - game.oxygen_drain() * .25
+	check(game.air == 0. and is_equal_approx(game.hp, expected), "Split the last breath from hypoxia")
+	game.swarm.clear()
+	var bug = game.swarm.add(hero.position + Vector3.RIGHT, 0, game.land)
+	game.guns.hit(bug, 100., 0, true)
+	check(game.kills == 1 and is_equal_approx(game.hp, expected), "Kills work but healing needs air")
+	game.breathe(8.)
+	var prior = game.hp
+	var drain = game.oxygen_drain()
+	game.oxygen()
+	game.breathe(1.)
+	check(is_equal_approx(game.hp, prior + k.regen()) and game.oxygen_drain() == 0., "Tree resumes regen")
+	bug = game.swarm.add(hero.position + Vector3.RIGHT, 0, game.land)
+	game.guns.hit(bug, 100., 0, true)
+	check(game.hp > prior + k.regen() and game.stats.from_battery > 0., "Kill healing resumes")
+	game.breathe(1.)
+	check(is_equal_approx(game.oxygen_drain(), drain), "Late tree cannot reset accumulated hypoxia")
+	game.start(false, 1437)
+	check(game.air == 300. and game.deficit == 0. and field.biocount == 0, "New shift restores oxygen")
 
 
 func check_mining_bonuses():
@@ -637,7 +700,8 @@ func run():
 	check_harvest()
 	check_moving_harvest()
 	check_shots()
-	check_respawns()
+	check_finite_ore()
+	check_oxygen()
 	check_mining_bonuses()
 	check_stacks()
 	check_overdrive()

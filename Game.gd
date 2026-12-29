@@ -1,7 +1,8 @@
 extends Node3D
 const Kit = preload("res://systems/Loadout.gd")
 const Stats = preload("res://systems/RunStats.gd")
-const AIR = 900.
+const AIR = 300.
+const LOW_AIR = 30.
 const XP_PER_BUG = [4., 6., 11.]
 const FIRST_LEVEL_XP = 5 * XP_PER_BUG[0]
 const CRIT_STOP = .033
@@ -312,15 +313,18 @@ func credit(n):
 
 
 func oxygen():
+	# Bank every second, even at the start. A late pickup pauses hypoxia
+	# without erasing the time already spent out of air.
 	var seconds = kit.tree_oxygen()
 	air += seconds
 	stats.air_gained += seconds
-	deficit = 0.
 	audio.cue("Pickup", 1.12)
 	pop("BIOMASS    /    " + kit.tree_label(), 1.45)
 
 
 func heal(amount):
+	if amount > 0. and air <= 0.:
+		return
 	var before = hp
 	hp = minf(kit.maximum(), hp + amount)
 	stats.restored += maxf(0., hp - before)
@@ -333,14 +337,18 @@ func oxygen_drain():
 
 func breathe(dt):
 	var supplied = minf(air, dt)
+	if supplied > 0.:
+		heal(kit.regen() * supplied)
 	air -= supplied
+	if air < .000001:
+		air = 0.
 	stats.air_spent += supplied
+	if supplied > 0. and air <= 0.:
+		pop("O2 EMPTY    /    Healing paused. Find a tree or extract.", 3.)
 	var shortage = dt - supplied
-	if air <= 0. and shortage > 0.:
-		if deficit == 0.:
-			pop("OXYGEN EMPTY    /    Find a cyan tree", 3.)
+	if shortage > 0.:
 		deficit += shortage
-	heal(kit.regen() * dt - oxygen_drain() * shortage)
+		heal(-oxygen_drain() * shortage)
 
 
 func hurt(n):
@@ -794,7 +802,6 @@ func _input(e):
 					KEY_F3:
 						swarm.t += 60.
 						elapsed += 60.
-						field.respawn_veins(60.)
 						swarm.scheduled = swarm.due(swarm.t)
 						for second in 60:
 							breathe(1.)

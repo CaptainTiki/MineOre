@@ -72,8 +72,9 @@ func _draw():
 		icon(id, a, at + 2, 49)
 		word(k.NAMES[id] + "  R" + str(k.rank(id)), a + 56, at + 30, 18, Color(k.COLORS[id]))
 		word(detail, right, at + 30, 17, PAPER, TYPE, 2)
+	var recovery = "REGEN  %.2f/s" % k.regen() if g.air > 0. else "O2 DRAIN  -%.2f HP/s" % g.oxygen_drain()
 	word(
-		"HP  %d / %d     REGEN  %.2f/s" % [ceili(g.hp), ceili(k.maximum()), k.regen() - g.oxygen_drain()],
+		"HP  %d / %d     %s" % [ceili(g.hp), ceili(k.maximum()), recovery],
 		a,
 		sy + 190,
 		17,
@@ -90,10 +91,9 @@ func _draw():
 	)
 	var row = sy + 267
 	box(x, row - 19, span, 1, LINE)
-	word("PASSIVES    /    %d ORE BONUSES" % g.bundles, x, row + 9, 16, SUB, TYPE)
-	var supply = "%d VEINS" % g.field.veins.size()
-	if not g.field.depleted.is_empty():
-		supply += "  /  NEXT " + timer(g.field.next_respawn())
+	word("PASSIVES  /  %d ORE ROLLS" % g.bundles, x, row + 9, 16, SUB, TYPE)
+	var supply = "%d VEINS LEFT  /  %d TREES +%ss O2" % [
+		g.field.veins.size(), g.field.biocount, String.num(st.air_gained, 2).trim_suffix(".0")]
 	word(supply, x + 642, row + 9, 16, GOLD, TYPE, 2)
 	if k.items.is_empty():
 		word(

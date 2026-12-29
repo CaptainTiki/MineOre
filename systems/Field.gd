@@ -15,20 +15,19 @@ const MINE_RANGE = 4.6
 const DRILL_DECAY = .08
 const SHATTER_SPEED = 18.
 const MESA_HEIGHT = 8.
-const VEIN_RESPAWN = 120.
-const MESA_RESPAWN = 75.
 const DEPOSIT_RANGE = 7.6
 const SCANNER = 52.
-const VEIN_COUNT = 10
+const VEIN_COUNT = 20
 const TREE_COUNT = 24
+const ROUTE_TREES = 18
+const TREE_RADIUS = .81
+const TREE_REACH = 4.
 const VEIN_GAP = 52.
 const TREE_GAP = 22.
 const MIN_ORE = 5
 const MAX_ORE = 10
-const SCATTER_RADIUS = 132.
 var rng = RandomNumberGenerator.new()
 var veins = []
-var depleted = []
 var plants = []
 var shards = []
 var ore_remainder = 0.
@@ -55,7 +54,6 @@ func clear():
 	for n in $Veins.get_children() + $Plants.get_children():
 		n.free()
 	veins.clear()
-	depleted.clear()
 	plants.clear()
 	shards.clear()
 	ore_remainder = 0.
@@ -82,7 +80,9 @@ func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	deposits.append_array(scatter(land.ore_sites, VEIN_COUNT - 1, VEIN_GAP, [START, first]))
 	if deposits.size() < VEIN_COUNT:
 		return false
-	var trees = scatter(land.tree_sites, TREE_COUNT, TREE_GAP, deposits + [START])
+	var stops = deposits + [START, pad]
+	var trees = scatter(route_sites(stops), ROUTE_TREES, TREE_GAP, stops)
+	trees.append_array(scatter(land.tree_sites, TREE_COUNT - trees.size(), TREE_GAP, stops + trees))
 	if trees.size() < TREE_COUNT:
 		return false
 	$Pad.position = pad
@@ -115,11 +115,28 @@ func choose_pad() -> Vector3:
 	for pool in [land.pad_sites, land.ore_sites]:
 		for p in pool:
 			var delta := Vector2(p.x, p.z - START.z)
-			if delta.length() >= 112. and delta.length() <= 136. and absf(delta.angle_to(Vector2.UP)) <= .86:
+			if delta.length() >= 155. and delta.length() <= 190. and absf(delta.angle_to(Vector2.UP)) <= .86:
 				sites.append(p)
 		if not sites.is_empty():
 			return sites[rng.randi_range(0, sites.size() - 1)]
 	return Vector3.INF
+
+
+func route_sites(stops: Array) -> Array[Vector3]:
+	# A tree halfway along a trail can be well away from the straight line
+	# between two nearby veins, especially when they are on different levels.
+	var sites: Array[Vector3] = []
+	for i in stops.size():
+		var a: Vector3 = stops[i]
+		for j in i:
+			var b: Vector3 = stops[j]
+			var distance := a.distance_to(b)
+			if distance < TREE_GAP * 2. or distance > VEIN_GAP * 2.:
+				continue
+			var site: Vector3 = land.tree_on_route(a, b)
+			if site.is_finite():
+				sites.append(site)
+	return sites
 
 
 func scatter(sites: Array[Vector3], count: int, gap: float, excluded: Array) -> Array:
@@ -129,7 +146,7 @@ func scatter(sites: Array[Vector3], count: int, gap: float, excluded: Array) -> 
 	var nearest := PackedFloat32Array()
 	for site in sites:
 		var p := Vector3(site.x, 0., site.z)
-		if p.length() > SCATTER_RADIUS or p.distance_to(Vector3(pad.x, 0., pad.z)) < TREE_GAP:
+		if p.length() > land.RADIUS - 7. or p.distance_to(Vector3(pad.x, 0., pad.z)) < TREE_GAP:
 			continue
 		var distance := INF
 		for other in excluded:
@@ -187,10 +204,15 @@ func near_pad(p):
 	return p.distance_to(pad) < DEPOSIT_RANGE
 
 
-func harvest(p, r):
+func harvest(p: Vector3, r: float):
+	_collect_trees(p, p, r + TREE_RADIUS)
+
+
+func _collect_trees(a: Vector3, b: Vector3, reach: float):
 	for i in range(plants.size() - 1, -1, -1):
 		var q = plants[i].p + Vector3.UP * 1.24
-		if p.distance_squared_to(q) > pow(r + .81, 2.) or not land.clear_line(p, q):
+		var closest := a if a == b else Geometry3D.get_closest_point_to_segment(q, a, b)
+		if closest.distance_squared_to(q) > reach * reach or not land.clear_line(closest, q):
 			continue
 		plants[i].mesh.hide()
 		plants.remove_at(i)
@@ -224,10 +246,6 @@ func break_vein(v, kit):
 	var at = v.p + Vector3.UP * 1.35
 	veins.erase(v)
 	v.mesh.hide()
-	v.mesh.position = v.p
-	v.progress = 0.
-	v.remaining = MESA_RESPAWN if v.mesa else VEIN_RESPAWN
-	depleted.append(v)
 	fx.flash(at, AMBER, 4.)
 	fx.pulse(at, AMBER, 4.)
 	fx.burst(at, AMBER, 48, 6.)
@@ -238,26 +256,6 @@ func break_vein(v, kit):
 	for i in amount:
 		var dir = Vector3.RIGHT.rotated(Vector3.UP, TAU * i / float(amount))
 		shards.append([at, dir * 5. + Vector3.UP * rng.randf_range(2., 5.), .0])
-
-
-func respawn_veins(dt: float):
-	for i in range(depleted.size() - 1, -1, -1):
-		var v = depleted[i]
-		v.remaining -= dt
-		if v.remaining > .000001:
-			continue
-		depleted.remove_at(i)
-		v.yield_ore = rng.randi_range(MIN_ORE, MAX_ORE)
-		v.mesh.show()
-		veins.append(v)
-		fx.pulse(v.p + Vector3.UP, AMBER, MINE_RANGE)
-
-
-func next_respawn() -> float:
-	var soonest := INF
-	for v in depleted:
-		soonest = minf(soonest, v.remaining)
-	return soonest
 
 
 func update_shards(dt, p):
@@ -284,9 +282,8 @@ func update_shards(dt, p):
 func tick(dt, hero, kit, t, previous: Vector3):
 	var p = hero.position
 	var suit = p + Vector3.UP * 1.22
-	respawn_veins(dt)
 	update_shards(dt, suit)
-	harvest(suit, 1.75)
+	_collect_trees(previous + Vector3.UP * 1.22, suit, TREE_REACH)
 	# A hard landing zeroes vertical velocity. Include the distance just covered.
 	if (hero.velocity.length_squared() >= SHATTER_SPEED ** 2
 			or (dt > 0. and previous.distance_squared_to(p) >= (SHATTER_SPEED * dt) ** 2)):
@@ -298,9 +295,10 @@ func tick(dt, hero, kit, t, previous: Vector3):
 		discovered.emit()
 	if found:
 		fx.beam(pad + Vector3.UP * 12.2, pad + Vector3.UP * 50., MINT, .13, .038)
-	if p.length() > 126.:
+	var flat := Vector3(p.x, 0., p.z)
+	if flat.length() > land.RADIUS - 13.:
 		for j in range(-8, 9):
-			var edge = land.ground(p.normalized().rotated(Vector3.UP, j * .017) * 139.)
+			var edge = land.ground(flat.normalized().rotated(Vector3.UP, j * .017) * land.RADIUS)
 			fx.beam(edge, edge + Vector3.UP * 2., Color("ff7951"), .067, .07)
 	_mine(dt, p, suit, kit, t)
 
