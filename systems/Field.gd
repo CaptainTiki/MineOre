@@ -7,6 +7,9 @@ signal cue(key: String, pitch: float)
 signal drill_stopped
 const ORE = preload("res://art/Ore.res")
 const BIO = preload("res://art/Lung.res")
+const ALTAR = preload("res://scenes/Altar.tscn")
+const ALTAR_COLOR = Color("f5aeff")
+const ALTAR_RANGE = 4.6
 const AMBER = Color("ffbf36")
 const MINT = Color("71ffd7")
 const LANDING = preload("res://systems/Terrain.gd").LANDING
@@ -17,23 +20,29 @@ const SHATTER_SPEED = 18.
 const MESA_HEIGHT = 8.
 const DEPOSIT_RANGE = 7.6
 const SCANNER = 52.
-const VEIN_COUNT = 20
-const TREE_COUNT = 24
-const ROUTE_TREES = 18
+const VEIN_COUNT = 26
+const TREE_COUNT = 32
+const ROUTE_TREES = 24
 const TREE_RADIUS = .81
 const TREE_REACH = 4.
-const VEIN_GAP = 52.
+const VEIN_GAP = 40.
+const PREFERRED_GAP = 46.
+const ALTAR_COUNT = 4
+const ALTAR_GAP = 72.
+const MIN_PAD_DISTANCE = 130.
+const MAX_PAD_DISTANCE = 195.
 const TREE_GAP = 22.
 const MIN_ORE = 5
 const MAX_ORE = 10
 var rng = RandomNumberGenerator.new()
 var veins = []
 var plants = []
+var altars = []
 var shards = []
 var ore_remainder = 0.
 var found = false
 var active = null
-var pad: Vector3
+var pad := Vector3.INF
 var land
 var fx
 var panels = []
@@ -51,13 +60,15 @@ func _ready():
 
 
 func clear():
-	for n in $Veins.get_children() + $Plants.get_children():
+	for n in $Veins.get_children() + $Plants.get_children() + $Altars.get_children():
 		n.free()
 	veins.clear()
 	plants.clear()
+	altars.clear()
 	shards.clear()
 	ore_remainder = 0.
 	active = null
+	pad = Vector3.INF
 	found = false
 	biocount = 0
 	touched = false
@@ -66,25 +77,20 @@ func clear():
 
 func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	clear()
-	visible = true
 	land = terrain
 	fx = effects
 	rng.seed = seed_value + 431
-	pad = choose_pad()
-	if not pad.is_finite():
+	# Plan the entire shift before instantiating any resources. A failed
+	# scatter can try another set of locations on the same terrain.
+	var plan = {}
+	for gap in [PREFERRED_GAP, 43., VEIN_GAP]:
+		plan = plan_sites(gap)
+		if not plan.is_empty():
+			break
+	if plan.is_empty():
 		return false
-	# Lay out the entire shift before instantiating any of its resources.
-	var forward = Vector3.FORWARD.rotated(Vector3.UP, rng.randf_range(-.36, .36))
-	var first = START + forward * rng.randf_range(22., 26.)
-	var deposits = [first]
-	deposits.append_array(scatter(land.ore_sites, VEIN_COUNT - 1, VEIN_GAP, [START, first]))
-	if deposits.size() < VEIN_COUNT:
-		return false
-	var stops = deposits + [START, pad]
-	var trees = scatter(route_sites(stops), ROUTE_TREES, TREE_GAP, stops)
-	trees.append_array(scatter(land.tree_sites, TREE_COUNT - trees.size(), TREE_GAP, stops + trees))
-	if trees.size() < TREE_COUNT:
-		return false
+	pad = plan.pad
+	visible = true
 	$Pad.position = pad
 	ship.position = Vector3.ZERO
 	drone.hide()
@@ -96,30 +102,89 @@ func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	for p in panels:
 		p.rotation = Vector3.ZERO
 		p.position = Vector3(0, .31, 1.05)
-	for p in deposits:
+	for p in plan.ore:
 		make_resource(p, ORE, $Veins, veins, rng.randf_range(.89, 1.18))
-	for p in trees:
+	for p in plan.trees:
 		var height = pilot_height * rng.randf_range(1.5, 2.)
 		# The roots are buried. Scale from the ground to the top of the crown.
 		make_resource(p, BIO, $Plants, plants, height / BIO.get_aabb().end.y)
 	# Roll once per vein after placement. Leaving and returning cannot reroll it.
 	for vein in veins:
 		vein.yield_ore = rng.randi_range(MIN_ORE, MAX_ORE)
+	for p in plan.altars:
+		var altar = ALTAR.instantiate()
+		$Altars.add_child(altar)
+		altar.position = p
+		altar.rotation.y = rng.randf() * TAU
+		altars.append({"p": p, "node": altar, "core": altar.get_node("Beacon/Core")})
 	return true
 
 
+func plan_sites(gap: float) -> Dictionary:
+	var rocket := choose_pad()
+	if not rocket.is_finite():
+		return {}
+	var first := opening_vein()
+	if not first.is_finite():
+		return {}
+	var minerals: Array[Vector3] = []
+	for site: Vector3 in land.ore_sites:
+		var flat := Vector2(site.x, site.z)
+		if flat.distance_to(LANDING) >= SCANNER and flat.distance_to(Vector2(rocket.x, rocket.z)) >= TREE_GAP:
+			minerals.append(site)
+	var deposits = [first]
+	deposits.append_array(scatter(minerals, VEIN_COUNT - 1, gap, [first], 3))
+	if deposits.size() < VEIN_COUNT:
+		return {}
+	var stops = deposits + [START, rocket]
+	var clearings: Array[Vector3] = []
+	for site: Vector3 in land.ore_sites:
+		if spacing(site, deposits) >= TREE_GAP:
+			clearings.append(site)
+	var shrines := scatter(clearings, ALTAR_COUNT, ALTAR_GAP, [START, rocket], 1)
+	if shrines.size() < ALTAR_COUNT:
+		return {}
+	stops.append_array(shrines)
+	var trees := scatter(route_sites(stops), ROUTE_TREES, TREE_GAP, stops)
+	trees.append_array(scatter(land.tree_sites, TREE_COUNT - trees.size(), TREE_GAP, stops + trees))
+	if trees.size() < TREE_COUNT:
+		return {}
+	return {"pad": rocket, "ore": deposits, "altars": shrines, "trees": trees}
+
+
 func choose_pad() -> Vector3:
+	# Any bearing is fair. Only accept a full-size clearing with a
+	# complete walking route from the drop pod, even on top of a mesa.
 	var sites: Array[Vector3] = []
-	# First try a wide berth. If cliffs occupy that whole sector, even
-	# the smaller ore clearings fit the rocket's 5.8m base.
-	for pool in [land.pad_sites, land.ore_sites]:
-		for p in pool:
-			var delta := Vector2(p.x, p.z - START.z)
-			if delta.length() >= 155. and delta.length() <= 190. and absf(delta.angle_to(Vector2.UP)) <= .86:
-				sites.append(p)
-		if not sites.is_empty():
-			return sites[rng.randi_range(0, sites.size() - 1)]
+	for p: Vector3 in land.pad_sites:
+		var distance := Vector2(p.x, p.z).distance_to(LANDING)
+		if distance >= MIN_PAD_DISTANCE and distance <= MAX_PAD_DISTANCE:
+			sites.append(p)
+	while not sites.is_empty():
+		var p: Vector3 = sites.pop_at(rng.randi_range(0, sites.size() - 1))
+		if not land.walking_route(START, p).is_empty():
+			return p
 	return Vector3.INF
+
+
+func opening_vein() -> Vector3:
+	# Keep one visible, reachable tutorial vein in front of the pod.
+	var sites: Array[Vector3] = []
+	for p: Vector3 in land.ore_sites:
+		var delta := Vector2(p.x, p.z) - LANDING
+		if delta.length() < 21. or delta.length() > 28. or absf(delta.angle_to(Vector2.UP)) > .42:
+			continue
+		if land.clear_line(START + Vector3.UP * 2., p + Vector3.UP * 1.5):
+			sites.append(p)
+	return sites[rng.randi_range(0, sites.size() - 1)] if not sites.is_empty() else Vector3.INF
+
+
+static func spacing(p: Vector3, others: Array) -> float:
+	var nearest := INF
+	for other: Vector3 in others:
+		var delta := p - other
+		nearest = minf(nearest, delta.x * delta.x + delta.z * delta.z)
+	return sqrt(nearest)
 
 
 func route_sites(stops: Array) -> Array[Vector3]:
@@ -131,7 +196,7 @@ func route_sites(stops: Array) -> Array[Vector3]:
 		for j in i:
 			var b: Vector3 = stops[j]
 			var distance := a.distance_to(b)
-			if distance < TREE_GAP * 2. or distance > VEIN_GAP * 2.:
+			if distance < TREE_GAP * 2. or distance > SCANNER * 2.:
 				continue
 			var site: Vector3 = land.tree_on_route(a, b)
 			if site.is_finite():
@@ -139,18 +204,18 @@ func route_sites(stops: Array) -> Array[Vector3]:
 	return sites
 
 
-func scatter(sites: Array[Vector3], count: int, gap: float, excluded: Array) -> Array:
+func scatter(
+	sites: Array[Vector3], count: int, gap: float, excluded: Array, high_every := 0
+) -> Array[Vector3]:
 	# Choose among well-separated clearings. Give some veins high ground
 	# so there is a reason to climb, while keeping every spacing test in XZ.
 	var candidates: Array[Vector3] = []
 	var nearest := PackedFloat32Array()
 	for site in sites:
 		var p := Vector3(site.x, 0., site.z)
-		if p.length() > land.RADIUS - 7. or p.distance_to(Vector3(pad.x, 0., pad.z)) < TREE_GAP:
+		if p.length() > land.RADIUS - 7.:
 			continue
-		var distance := INF
-		for other in excluded:
-			distance = minf(distance, p.distance_to(Vector3(other.x, 0., other.z)))
+		var distance := spacing(p, excluded)
 		if distance >= gap:
 			candidates.append(site)
 			nearest.append(distance)
@@ -162,7 +227,7 @@ func scatter(sites: Array[Vector3], count: int, gap: float, excluded: Array) -> 
 			if nearest[i] < gap:
 				continue
 			var rank := minf(nearest[i], gap * 1.5) + rng.randf() * gap * .38
-			if gap == VEIN_GAP and n % 3 == 0 and candidates[i].y > MESA_HEIGHT:
+			if high_every > 0 and n % high_every == 0 and candidates[i].y > MESA_HEIGHT:
 				rank += gap
 			if rank > score:
 				best = i
@@ -202,6 +267,24 @@ func mining_ring(center: Vector3) -> PackedVector3Array:
 
 func near_pad(p):
 	return p.distance_to(pad) < DEPOSIT_RANGE
+
+
+func nearby_altar(p: Vector3):
+	for altar in altars:
+		if p.distance_to(altar.p) <= ALTAR_RANGE and land.clear_line(p + Vector3.UP, altar.p + Vector3.UP):
+			return altar
+	return null
+
+
+func use_altar(p: Vector3) -> bool:
+	var altar = nearby_altar(p)
+	if not altar:
+		return false
+	altars.erase(altar)
+	altar.node.get_node("Beacon").hide()
+	fx.pulse(altar.p + Vector3.UP, ALTAR_COLOR, 7.)
+	fx.burst(altar.p + Vector3.UP * 2.4, ALTAR_COLOR, 32, 6.)
+	return true
 
 
 func harvest(p: Vector3, r: float):
@@ -282,6 +365,9 @@ func update_shards(dt, p):
 func tick(dt, hero, kit, t, previous: Vector3):
 	var p = hero.position
 	var suit = p + Vector3.UP * 1.22
+	for altar in altars:
+		altar.core.rotation.y = t * 1.7
+		altar.core.position.y = 2.45 + .18 * sin(2.5 * t)
 	update_shards(dt, suit)
 	_collect_trees(previous + Vector3.UP * 1.22, suit, TREE_REACH)
 	# A hard landing zeroes vertical velocity. Include the distance just covered.

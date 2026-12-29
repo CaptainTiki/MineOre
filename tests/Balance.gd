@@ -29,8 +29,8 @@ func check_layouts():
 	var height = game.hero.standing_height()
 	var rolls = {}
 	for i in 64:
-		field.place(i * 7919, game.land, game.fx, height)
-		check(field.veins.size() == 20 and field.plants.size() == 24, "Resource count")
+		check(field.place(i * 7919, game.land, game.fx, height), "Populate the finished terrain")
+		check(field.veins.size() == 26 and field.plants.size() == 32 and field.altars.size() == 4, "Resource count")
 		var nearby = 0
 		var outer = 0
 		var positions = []
@@ -43,11 +43,19 @@ func check_layouts():
 				outer += 1
 			check(horizontal(vein.p, Vector3.ZERO) + field.MINE_RANGE < game.land.RADIUS, "Ring inside map")
 			for p in positions:
-				check(horizontal(vein.p, p) >= 52., "Ore spacing")
+				check(horizontal(vein.p, p) >= field.VEIN_GAP, "Ore spacing")
 			positions.append(vein.p)
 		check(nearby == 1, "Single opening vein")
 		check(outer >= 6, "New terrain contains its own ore")
 		positions.append_array([field.START, field.pad])
+		var altars = [field.START, field.pad]
+		for altar in field.altars:
+			for p in altars:
+				check(horizontal(altar.p, p) >= field.ALTAR_GAP, "Altar spacing")
+			for p in positions:
+				check(horizontal(altar.p, p) >= field.TREE_GAP, "Clear altar footprint")
+			altars.append(altar.p)
+			positions.append(altar.p)
 		for tree in field.plants:
 			var bounds = tree.mesh.transform * tree.mesh.get_aabb()
 			var ratio = (bounds.end.y - tree.p.y) / height
@@ -58,16 +66,75 @@ func check_layouts():
 	check(rolls.size() == 6, "Seeds cover every ore roll")
 
 
+func check_rocket_path():
+	var field = game.field
+	var land = game.land
+	var path = land.walking_route(field.START, field.pad)
+	check(not path.is_empty() and path.back() == land.cell_at(field.pad), "Full walking route to rocket")
+	# Exercise the pilot's actual slope and collision rules on the chosen path.
+	var hero = game.hero
+	hero.place(field.START)
+	for cell in path:
+		var target = Vector3(cell.x + .5, 0., cell.y + .5) * land.STEP
+		var delta = target - hero.position
+		delta.y = 0.
+		var frames = maxi(1, ceili(delta.length() / (hero.WALK / 30.)))
+		var dt = delta.length() / (frames * hero.WALK)
+		for frame in frames:
+			hero.velocity = delta.normalized() * hero.WALK + Vector3.DOWN * hero.GRAVITY * dt
+			hero._traverse(dt, land)
+			if not hero.grounded:
+				check(false, "Rocket route requires leaving the ground on seed %d" % game.seed_value)
+				return
+		if hero.position.distance_to(land.ground(target)) > .01:
+			check(false, "Pilot blocked on seed %d at %s" % [game.seed_value, cell])
+			return
+	check(field.near_pad(hero.position), "Walk into extraction range without using jets")
+	check(field.pad in land.pad_sites, "Rocket needs a full platform clearing")
+	for i in 24:
+		var rim = field.pad + Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 24.) * 5.8
+		check(absf(land.ground(rim).y - field.pad.y) <= .551, "Platform sits on level ground")
+	for v in field.veins + field.altars + field.plants:
+		check(not land.walking_route(field.START, v.p).is_empty(), "Every objective is accessible")
+
+
+func check_generation():
+	var field = game.field
+	var land = game.land
+	game.start(false, 1437)
+	var heights = land.heights.duplicate()
+	var pad = field.pad
+	var layout = (field.veins + field.plants + field.altars).map(func(v): return v.p)
+	# Isolate an otherwise level candidate. Being on a non-solid tile alone isn't enough.
+	land.pad_sites.assign([pad])
+	var center = land.cell_at(pad)
+	for offset in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+		land.trails.set_point_solid(center + offset, true)
+	check(not field.choose_pad().is_finite(), "Reject a disconnected launch pad")
+	check(not field.place(1437, land, game.fx, game.hero.standing_height()), "No incomplete map")
+	check(not field.visible and field.veins.is_empty() and field.altars.is_empty(), "Failed plan stays hidden")
+	check(not field.near_pad(pad), "Discard the old rocket when a plan fails")
+	game.start(false, 178)
+	check(land.heights != heights and field.pad != pad, "A different seed changes terrain and rocket")
+	game.start(false, 1437)
+	check(land.heights == heights and field.pad == pad, "A seed rebuilds the same terrain and pad")
+	check((field.veins + field.plants + field.altars).map(func(v): return v.p) == layout,
+		"A seed rebuilds the same resources")
+
+
 func check_terrain():
 	var land = game.land
 	var field = game.field
 	var hero = game.hero
-	# These layouts include narrow rocket clearings and a disconnected sector.
-	for layout in [966518, 78900, 181456, 667740, 473425, 1437]:
+	# Include a long detour (4001), a high pad (47485) and a layout that
+	# needs a second terrain pass to fit all the objectives (108671).
+	for layout in [966518, 78900, 181456, 667740, 473425, 4001, 47485, 108671, 1437]:
 		game.start(false, layout)
-		check(field.veins.size() == field.VEIN_COUNT and field.plants.size() == 24, "Full resource budget")
+		check(game.state == game.DROP and not game.generation_failed, "Only deploy into a valid map")
+		check_rocket_path()
+		check(field.veins.size() == field.VEIN_COUNT and field.plants.size() == 32, "Full resource budget")
 		var distance = horizontal(field.START, field.pad)
-		check(distance >= 155. and distance <= 190., "Distant rocket on a level site")
+		check(distance >= field.MIN_PAD_DISTANCE and distance <= field.MAX_PAD_DISTANCE, "Distant rocket on a level site")
 		check(land.ground(field.START) == field.START, "Flat landing")
 		var eye = field.START + Vector3.UP * 3.
 		check(land.clear_line(eye, field.veins[0].p + Vector3.UP * 2.), "First vein visible")
@@ -79,10 +146,10 @@ func check_terrain():
 			for p in vein.ring:
 				check(absf(p.y - vein.p.y) < 2., "Mining ring clear of cliffs")
 		check(high > 0, "Ore on higher ground")
-		var paths = field.route_sites(stops + [field.START, field.pad])
+		var paths = field.route_sites(stops + [field.START, field.pad] + field.altars.map(func(v): return v.p))
 		var on_route = field.plants.filter(func(tree): return paths.has(tree.p))
-		check(on_route.size() >= 12, "At least half the trees are on trails between objectives")
-	# Walk the near ramp on the preview map from its foot onto the cap.
+		check(on_route.size() >= field.TREE_COUNT / 2, "At least half the trees are on trails between objectives")
+	# Walk the first long ridge on the preview map from its foot onto the cap.
 	var ridge = land.mesas[0]
 	var axis = Vector3(ridge.axis.x, 0., ridge.axis.y)
 	var side = Vector3(-axis.z, 0., axis.x)
@@ -329,7 +396,7 @@ func check_extraction():
 	check(not game.won and game.warden_reward_pending, "Launch cannot skip the Warden drop")
 	game.credit(10)  # A vein also paid out on the lethal frame.
 	game._process(.06)
-	check(game.state == game.ROLL and game.reward.warden, "Warden awards its own roll")
+	check(game.state == game.ROLL and game.reward.source == game.Reward.WARDEN, "Warden awards its own roll")
 	check(game.reward.tier >= 3 and game.kit.ITEMS[game.reward.loot[0]][2] >= 3, "Epic or better")
 	check(game.progress == 16 and game.bundles == 0, "Warden does not consume the ore bonus")
 	game.time = 3.
@@ -339,7 +406,7 @@ func check_extraction():
 	check(not granted.is_empty() and game.kit.items == granted, "Warden loot granted once")
 	game.accept()
 	game.resolve_rewards()
-	check(game.state == game.ROLL and not game.reward.warden, "Queued ore bonus still rolls")
+	check(game.state == game.ROLL and game.reward.source == game.Reward.ORE, "Queued ore bonus still rolls")
 	check(game.progress == 6 and game.bundles == 1, "Keep leftover ore progress")
 	game.time = 3.
 	game.roll_tick()
@@ -453,8 +520,15 @@ func check_shots():
 	var field = game.field
 	var target = field.veins[0]
 	var core = target.p + Vector3.UP * target.height * .5
-	var behind_ridge = Vector3(core.x, core.y, -60.)
-	check(not game.land.clear_line(behind_ridge, core), "Ridge between gun and first vein")
+	var behind_ridge = Vector3.INF
+	for p in game.land.ore_sites:
+		var point = p + Vector3.UP
+		if point.distance_to(core) < 100. and not game.land.clear_line(point, core):
+			behind_ridge = point
+			break
+	check(behind_ridge.is_finite(), "Find a shot blocked by this seed's terrain")
+	if not behind_ridge.is_finite():
+		return
 	game.guns.shot_path.emit(behind_ridge, core)
 	game.guns.shot_path.emit(core + Vector3.RIGHT * 6., core + Vector3.RIGHT * 2.)
 	game.swarm.clear()
@@ -478,6 +552,38 @@ func check_shots():
 		game.guns.explode(center, 4., 1., Color.WHITE, 1)
 	check(not second.mesh.visible and field.shards.size() == target.yield_ore + second.yield_ore,
 		"Explosion shatters a nearby vein once")
+
+
+func check_altar():
+	game.start(false, 1437)
+	game.deploy()
+	game.swarm.clear()
+	game.credit(6)
+	var field = game.field
+	var altar = field.altars[0]
+	game.hero.place(altar.p)
+	check(field.nearby_altar(game.hero.position) == altar and game.altar_goal == 0, "Altars are opt-in")
+	game.interact()
+	game.interact()
+	check(not altar.node.get_node("Beacon").visible and field.altars.size() == 3, "One use per altar")
+	check(game.swarm.bugs.size() == 8 and game.swarm.scheduled == 0, "Ambush preserves the wave clock")
+	game.hero.place(field.altars[0].p)
+	game.interact()
+	check(field.altars.size() == 3, "Only one active ambush")
+	for i in 8:
+		check(game.state == game.PLAY, "Altar waits for all eight kills")
+		game.guns.hit(game.swarm.bugs[i], 500., 8)
+		game.resolve_rewards()
+	check(game.state == game.ROLL and game.reward.source == game.Reward.ALTAR, "Altar bonus away from site")
+	check(game.progress == 6 and game.bundles == 0 and game.ore == 6, "Altar preserves ore progress")
+	game.time = 3.
+	game.roll_tick()
+	game.accept()
+	game.resolve_rewards()
+	check(game.state == game.PLAY and game.altar_goal == 0 and not game.kit.items.is_empty(), "One reward")
+	game.interact()
+	game.start(false, 1437)
+	check(game.altar_goal == 0 and field.altars.size() == 4, "Reset all altars on the next shift")
 
 
 func check_finite_ore():
@@ -526,10 +632,10 @@ func check_oxygen():
 	check(game.air == 302. and field.biocount == 1, "Swept pickup banks air above starting supply")
 	for v in field.plants.duplicate():
 		field.harvest(v.p + Vector3.UP, 1.)
-	check(game.air == 348. and game.stats.air_gained == 48., "All 24 trees extend the run once")
+	check(game.air == 364. and game.stats.air_gained == 64., "All 32 trees extend the run once")
 	check(game.hp == 70. and game.xp == 0. and game.ore == 0 and k.damage(game.starter) == damage,
 		"Oxygen gives no direct healing, XP, ore or weapon damage")
-	game.breathe(347.75)
+	game.breathe(363.75)
 	k.take(k.card(12))
 	k.grant(k.BOUNTY)
 	k.grant(k.BATTERY)
@@ -690,6 +796,7 @@ func run():
 	game.set_process(false)
 	game.start(false, 1437)
 	check_layouts()
+	check_generation()
 	check_terrain()
 	check_momentum()
 	check_jumps()
@@ -700,6 +807,7 @@ func run():
 	check_harvest()
 	check_moving_harvest()
 	check_shots()
+	check_altar()
 	check_finite_ore()
 	check_oxygen()
 	check_mining_bonuses()

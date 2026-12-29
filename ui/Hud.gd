@@ -38,7 +38,10 @@ func front():
 	word("MINEORE INDUSTRIES   /   FIRST SHIFT", x + 65, y - 1, 16, GOLD, TYPE)
 	word("MINEORE", x - 4, y + 115, 147, PAPER, TITLE)
 	word("PROBLEMS", x - 4, y + 218, 147, GOLD, TITLE)
-	word("%d minutes of oxygen. Make it their problem." % (game.AIR / 60.), x + 2, y + 264, 21, PAPER)
+	var subtitle = "%d minutes of oxygen. Make it their problem." % (game.AIR / 60.)
+	if game.generation_failed:
+		subtitle = "No safe landing. Deploy again for a new map."
+	word(subtitle, x + 2, y + 264, 21, PAPER)
 	var a = h * .583 if tall else y + 309.
 	var span = 492.
 	backing(x, a, span, 139)
@@ -157,6 +160,14 @@ func radar(x, y):
 						draw_rect(Rect2(b - Vector2(4, 4), Vector2(8, 8)), RED)
 					else:
 						draw_circle(b, 3.2 if e.kind == 1 else 2.55, Color("ff6e5f"))
+	for altar in g.field.altars:
+		var offset = blip(altar.p - pos) * factor
+		if offset.length() <= r - 7:
+			var center = p + offset
+			draw_colored_polygon(PackedVector2Array([
+				center + Vector2(0, -7), center + Vector2(7, 5), center + Vector2(-7, 5)
+			]), g.field.ALTAR_COLOR)
+			draw_circle(center, 2., INK)
 	if g.field.found or g.ready_hint:
 		var pad = p + (blip(g.field.pad - pos) * factor).limit_length(r - 9.)
 		draw_circle(pad, 10, ICE)
@@ -229,6 +240,10 @@ func flight():
 				label += "  %d%%" % clampi(roundi(v.progress * 100.), 1, 99)
 			world_mark(v.p + Vector3.UP * (v.height + .6), label, GOLD)
 	var reveal = g.field.SCANNER if g.air <= g.LOW_AIR else 20.
+	for altar in g.field.altars:
+		var distance = g.hero.position.distance_to(altar.p)
+		if distance < 35.:
+			world_mark(altar.p + Vector3.UP * 4.2, "ALTAR  %dm" % ceili(distance), g.field.ALTAR_COLOR)
 	for v in g.field.plants:
 		if g.hero.position.distance_to(v.p) < reveal:
 			world_mark(v.p + Vector3.UP * (v.height + .4), k.tree_label(), ICE)
@@ -282,6 +297,11 @@ func flight():
 	if guarding:
 		warden_bar(notice_y)
 		notice_y += 90
+	if g.altar_goal > 0:
+		var remaining = maxi(0, g.altar_goal - g.kills)
+		backing(w * .5 - 142, notice_y, 284, 30)
+		mid("ALTAR    /    %d KILLS LEFT" % remaining, notice_y + 21, 16, g.field.ALTAR_COLOR, TYPE)
+		notice_y += 35
 	if g.toast_time > 0.:
 		var sw = minf(w - 28, g.toast.length() * 10. + 46)
 		backing(w * .5 - sw * .5, notice_y, sw, 36)
@@ -301,6 +321,10 @@ func flight():
 		if g.swarm.warden != null:
 			prompt = "[E]   LAUNCH WITH %d ORE" % g.ore
 		mid(prompt, h * .63 + 36, 24, ICE)
+	elif g.altar_goal == 0 and not guarding and g.field.nearby_altar(g.hero.position):
+		backing(w * .5 - 244, h * .63, 488, 72)
+		mid("[E]   TRIGGER AMBUSH", h * .63 + 30, 23, g.field.ALTAR_COLOR)
+		mid("Defeat %d bugs for a bonus roll" % g.ALTAR_KILLS, h * .63 + 55, 17, PAPER)
 	elif g.elapsed < 13 and not guarding:
 		backing(w * .5 - 279, h - 194, 558, 48)
 		mid("Cross gold rings to drill. Pass near trees for O2.", h - 163, 17, PAPER)
@@ -496,12 +520,14 @@ func terminal():
 			var q = Vector2(w * .5, yy + 219) + d * (175 + age * (100. + absf(sin(i * 3.2)) * 370.))
 			q.y += age * age * 135.
 			draw_line(q, q + d * 21., tint, 5.)
-	var caption = "FREIGHT WARDEN    /    BONUS DROP"
-	if not item.warden:
-		caption = "MINEORE     /     PRODUCTIVITY BONUS   %02d" % g.bundles
+	var caption = "MINEORE     /     PRODUCTIVITY BONUS   %02d" % g.bundles
+	if item.source == g.Reward.WARDEN:
+		caption = "FREIGHT WARDEN    /    BONUS DROP"
+	elif item.source == g.Reward.ALTAR:
+		caption = "ALTAR    /    AMBUSH CLEARED"
 	mid(caption, yy, 17, GOLD, TYPE)
 	mid(
-		("JACKPOT!" if jackpot and not item.warden else k.TIER[item.tier]) if done else "PROCESSING",
+		("JACKPOT!" if jackpot and item.source != g.Reward.WARDEN else k.TIER[item.tier]) if done else "PROCESSING",
 		yy + 85, 86, tint, TITLE
 	)
 	box(x, yy + 122, span, 189, Color("202a44"))
@@ -545,7 +571,7 @@ func terminal():
 		mid(k.item_text(list[0]), y + 89, 19, PAPER)
 		y += 139
 	if age >= .27:
-		var label = "Claim Warden loot" if item.warden else "Back to work"
+		var label = ["Back to work", "Claim Warden loot", "Claim altar loot"][item.source]
 		button("spin", w * .5 - 188, y, 376, 56, label, "SPACE", true)
 		mid("ORE RETAINED     /     %d IN PACK" % g.ore, y + 89, 16, SUB, TYPE)
 
@@ -561,7 +587,7 @@ func pause_page():
 		["SHIFT  /  CTRL", "Sprint or slide. Jump to carry speed."],
 		["SPACE  /  SPACE", "Jump and jet jump"],
 		["LMB  /  Q", "Overdrive grants %.1fx fire rate and reach" % g.kit.OVERDRIVE],
-		["E", "Call the Warden, then launch at the rocket"],
+		["E", "Use an altar or interact with the rocket"],
 		["F1  /  F2  /  F11", "HUD, portrait and fullscreen"],
 		["M  /  H", "Sound and screen shake"],
 		["-  /  =", "Mouse sensitivity  %d%%" % roundi(g.sensitivity / .0028 * 100)]
@@ -580,11 +606,12 @@ func pause_page():
 				["ORE VEINS", "%d sites, %d–%d ore each. Mine each site once." % [
 					g.field.VEIN_COUNT, g.field.MIN_ORE, g.field.MAX_ORE]],
 				["CYAN CROSS", "Pass within %dm of a tree for %s." % [g.field.TREE_REACH, g.kit.tree_label()]],
+				["TRIANGLE", "Altar ambush. Get %d kills for a bonus roll." % g.ALTAR_KILLS],
 				["EMPTY TANK", "HP drains and healing stops until refilled."]
 			]
 		)
 	for i in rows.size():
-		var at = y + 133 + i * (39 if g.dev else 32)
+		var at = y + 133 + i * (39 if g.dev else 29)
 		word(rows[i][0], x, at, 16, BLUE, TYPE)
 		word(rows[i][1], x + 211, at, 18, PAPER)
 	button("resume", x, y + 518, 624, 54, "Resume", "ESC", true)

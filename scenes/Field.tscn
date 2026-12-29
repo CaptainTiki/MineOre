@@ -11,6 +11,7 @@
 script=ExtResource("logic")
 [node name="Veins" type="Node3D" parent="."]
 [node name="Plants" type="Node3D" parent="."]
+[node name="Altars" type="Node3D" parent="."]
 [node name="Pod" type="Node3D" parent="."]
 
 [node name="Base" type="MeshInstance3D" parent="Pod"]

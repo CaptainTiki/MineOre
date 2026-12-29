@@ -1,0 +1,97 @@
+[gd_scene format=3]
+
+[sub_resource type="StandardMaterial3D" id="Basalt"]
+albedo_color = Color(0.095, 0.075, 0.18, 1)
+roughness = 0.95
+
+[sub_resource type="StandardMaterial3D" id="Metal"]
+albedo_color = Color(0.42, 0.37, 0.58, 1)
+metallic = 0.32
+roughness = 0.6
+
+[sub_resource type="StandardMaterial3D" id="Signal"]
+albedo_color = Color(1, 0.79, 1, 1)
+emission_enabled = true
+emission = Color(0.92, 0.22, 1, 1)
+emission_energy_multiplier = 2.5
+
+[sub_resource type="CylinderMesh" id="Base"]
+material = SubResource("Basalt")
+top_radius = 1.85
+bottom_radius = 2.3
+height = 1.15
+radial_segments = 8
+rings = 1
+
+[sub_resource type="CylinderMesh" id="Dais"]
+material = SubResource("Metal")
+top_radius = 1.48
+bottom_radius = 1.72
+height = 0.34
+radial_segments = 8
+rings = 1
+
+[sub_resource type="BoxMesh" id="Pylon"]
+material = SubResource("Basalt")
+size = Vector3(0.42, 2.8, 0.62)
+
+[sub_resource type="CylinderMesh" id="Stripe"]
+material = SubResource("Signal")
+top_radius = 1.87
+bottom_radius = 1.89
+height = 0.11
+radial_segments = 8
+rings = 1
+
+[sub_resource type="CylinderMesh" id="Upper"]
+material = SubResource("Signal")
+top_radius = 0.0
+bottom_radius = 0.75
+height = 1.12
+radial_segments = 4
+rings = 1
+
+[sub_resource type="CylinderMesh" id="Lower"]
+material = SubResource("Metal")
+top_radius = 0.75
+bottom_radius = 0.0
+height = 0.93
+radial_segments = 4
+rings = 1
+
+[node name="Altar" type="Node3D"]
+
+[node name="Base" type="MeshInstance3D" parent="."]
+position = Vector3(0, -0.15, 0)
+mesh = SubResource("Base")
+
+[node name="Dais" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0.59, 0)
+mesh = SubResource("Dais")
+
+[node name="Left" type="MeshInstance3D" parent="."]
+position = Vector3(-1.25, 1.8, 0)
+rotation_degrees = Vector3(0, 0, 13)
+mesh = SubResource("Pylon")
+
+[node name="Right" type="MeshInstance3D" parent="."]
+position = Vector3(1.25, 1.8, 0)
+rotation_degrees = Vector3(0, 0, -13)
+mesh = SubResource("Pylon")
+
+[node name="Beacon" type="Node3D" parent="."]
+
+[node name="Stripe" type="MeshInstance3D" parent="Beacon"]
+position = Vector3(0, 0.38, 0)
+mesh = SubResource("Stripe")
+
+[node name="Core" type="Node3D" parent="Beacon"]
+position = Vector3(0, 2.45, 0)
+
+[node name="Upper" type="MeshInstance3D" parent="Beacon/Core"]
+position = Vector3(0, 0.56, 0)
+mesh = SubResource("Upper")
+
+[node name="Lower" type="MeshInstance3D" parent="Beacon/Core"]
+position = Vector3(0, -0.465, 0)
+mesh = SubResource("Lower")

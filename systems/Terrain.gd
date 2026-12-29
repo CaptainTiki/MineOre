@@ -28,7 +28,7 @@ var tree_patches: Dictionary[Vector2i, Vector3] = {}
 
 
 # Each mesa has a broad walkable cap, a broken rim and a ramp cut into
-# one flank. The crossing ahead of the pod has a second ramp on its far side.
+# one flank. Some of the longer ridges have a second approach.
 class Mesa:
 	var center: Vector2
 	var axis: Vector2
@@ -43,6 +43,11 @@ class Mesa:
 		extent = size
 		height = rise
 		paired = crossing
+
+	func clearance(p: Vector2) -> float:
+		var delta := p - center
+		var local := Vector2(axis.dot(delta), axis.cross(delta))
+		return (local.abs() - extent).max(Vector2.ZERO).length()
 
 	func sample(p: Vector2, erosion: float) -> float:
 		var delta := p - center
@@ -65,36 +70,39 @@ class Mesa:
 
 func lay_out_mesas():
 	mesas.clear()
-	var tilt := rng.randf_range(-.21, .21)
-	var crossing := Mesa.new(Vector2(0, -24), tilt,
-		Vector2(rng.randf_range(57., 66.), 22.), rng.randf_range(17., 21.), true)
-	crossing.direction = 1. if rng.seed % 2 else -1.
-	mesas.append(crossing)
-	# Leave passes between the outer highlands. Vary their orientation,
-	# elevations and ramp directions independently on each shift.
-	var phase := rng.randf_range(-.38, .38)
-	for i in 7:
-		var angle := TAU * i / 7. + phase + rng.randf_range(-.09, .09)
-		var at := Vector2.from_angle(angle) * rng.randf_range(94., 105.)
-		var heading := angle + PI / 2. + rng.randf_range(-.46, .46)
-		if rng.randf() < .5:
-			heading += PI
-		var size := Vector2(rng.randf_range(33., 42.), rng.randf_range(19., 27.))
-		mesas.append(Mesa.new(at, heading, size, rng.randf_range(11., 19.), size.x > 39.))
-	# A lower spur overlooks the approach opposite the first ramp.
-	var shoulder := Vector2(-crossing.direction * rng.randf_range(37., 45.), 26.)
-	mesas.append(Mesa.new(crossing.center + shoulder.rotated(tilt), tilt + PI * .5,
-		Vector2(24., 15.), rng.randf_range(8., 11.)))
-	# Offset the outer shelves from the inner ones. The passages between
-	# the first mesas lead to new ramps, with room to go around either side.
-	for i in 7:
-		var angle := TAU * (i + .5) / 7. + phase + rng.randf_range(-.14, .14)
-		var at := Vector2.from_angle(angle) * rng.randf_range(150., 163.)
-		var heading := angle + PI / 2. + rng.randf_range(-.7, .7)
-		var size := Vector2(rng.randf_range(30., 46.), rng.randf_range(16., 23.))
-		var shelf := Mesa.new(at, heading, size, rng.randf_range(10., 21.), size.x > 38.)
-		shelf.direction = 1. if rng.randf() < .5 else -1.
-		mesas.append(shelf)
+	# Start with a few long ridges, then fit smaller shelves into the gaps.
+	# A shared rock direction gives each seed its own grain without fixing
+	# the number or positions of the passes.
+	var grain := rng.randf_range(-PI, PI)
+	var ridges := rng.randi_range(2, 4)
+	var count := rng.randi_range(14, 20)
+	for i in count:
+		for attempt in 64:
+			var long_ridge := i < ridges
+			var length := rng.randf_range(48., 64.) if long_ridge else rng.randf_range(29., 46.)
+			var size := Vector2(length, rng.randf_range(16., 27.))
+			var angle := grain + rng.randf_range(-.58, .58) if long_ridge else rng.randf_range(-PI, PI)
+			var center := Vector2.from_angle(rng.randf() * TAU) * sqrt(rng.randf()) * (RADIUS - 19.)
+			var rise := rng.randf_range(16., 23.) if long_ridge else rng.randf_range(9., 20.)
+			var paired := length > 40. and rng.randf() < .65
+			var shelf := Mesa.new(center, angle, size, rise, paired)
+			# Keep the pod, first vein and opening pack clear in every direction.
+			if shelf.clearance(LANDING) < 34.:
+				continue
+			var crowded := false
+			for other: Mesa in mesas:
+				if other.clearance(center) < 16. or shelf.clearance(other.center) < 16.:
+					crowded = true
+					break
+			if crowded:
+				continue
+			shelf.direction = 1. if rng.randf() < .5 else -1.
+			# A ramp that would run off the map should face inland.
+			var toe := shelf.axis * (length - 7.)
+			if (center + toe * shelf.direction).length() > RADIUS - 12.:
+				shelf.direction *= -1.
+			mesas.append(shelf)
+			break
 
 
 func relief(p: Vector2, detail: float) -> float:
@@ -113,7 +121,7 @@ func build(index: int, world_seed: int):
 	surfaces.clear()
 	rng.seed = world_seed
 	noise.seed = world_seed
-	noise.frequency = .012
+	noise.frequency = rng.randf_range(.009, .014)
 	noise.fractal_octaves = 3
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	lay_out_mesas()
@@ -293,6 +301,8 @@ func find_sites():
 			walkable[i] = int(grade <= MAX_SLOPE * MAX_SLOPE)
 			level[i] = int(grade <= .31 * .31)
 	var start := (floori(LANDING.y / STEP) + HALF) * WIDTH + floori(LANDING.x / STEP) + HALF
+	if not walkable[start]:
+		return
 	var queue: Array[int] = [start]
 	walkable[start] = 0
 	var cursor := 0
@@ -321,14 +331,36 @@ func find_sites():
 		if not level_ring(level, cell, 2):
 			continue
 		ore_sites.append(p)
-		if level_ring(level, cell, 3):
+		if level_ring(level, cell, 3) and fits_platform(cell, p.y):
 			pad_sites.append(p)
 
 
+func fits_platform(cell: int, height: float) -> bool:
+	# The platform is 11.6 m wide. Check every vertex of the 12.5 m
+	# square covering its base, including the corners between samples.
+	for dz in range(-2, 4):
+		for dx in range(-2, 4):
+			if absf(heights[cell + dz * WIDTH + dx] - height) > .55:
+				return false
+	return true
+
+
+func cell_at(p: Vector3) -> Vector2i:
+	return Vector2i(floori(p.x / STEP), floori(p.z / STEP))
+
+
+func walking_route(a: Vector3, b: Vector3) -> Array[Vector2i]:
+	var start := cell_at(a)
+	var finish := cell_at(b)
+	if not trails.is_in_boundsv(start) or not trails.is_in_boundsv(finish):
+		return []
+	if trails.is_point_solid(start) or trails.is_point_solid(finish):
+		return []
+	return trails.get_id_path(start, finish)
+
+
 func tree_on_route(a: Vector3, b: Vector3) -> Vector3:
-	var start := Vector2i(floori(a.x / STEP), floori(a.z / STEP))
-	var finish := Vector2i(floori(b.x / STEP), floori(b.z / STEP))
-	var path := trails.get_id_path(start, finish)
+	var path := walking_route(a, b)
 	# Favor the middle of the crossing, moving off a steep ramp if needed.
 	var middle := path.size() / 2
 	for offset in range(middle / 2):

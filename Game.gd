@@ -9,8 +9,11 @@ const CRIT_STOP = .033
 const HEAVY_STOP = .05
 const LANDING = 3.5
 const PREVIEW_SEED = 1437
+const MAP_ATTEMPTS = 8
+const ALTAR_KILLS = 8
 const PROFILE = "user://shift.cfg"
 enum { TITLE, DROP, PLAY, PICK, ROLL, DEPOSIT, PAUSE, REPORT, LAUNCH, RECOVER, RESULT }
+enum Reward { ORE, WARDEN, ALTAR }
 var state = TITLE
 var report_from = PLAY
 var resume_from = PLAY
@@ -49,6 +52,7 @@ var reward = {}
 var stops = 0
 var awarded = false
 var warden_reward_pending := false
+var altar_goal := 0
 var toast = ""
 var toast_time = 0.
 var muted = false
@@ -57,6 +61,7 @@ var clean = false
 var sensitivity = .0028
 var duck = 0.
 var seed_value = 0
+var generation_failed := false
 var dev = false
 var won = false
 var result = ""
@@ -186,9 +191,25 @@ func lobby():
 	)
 
 
+func generate_shift(requested_seed: int) -> bool:
+	# Finish the ground and its walkable grid before choosing any sites.
+	# If the connected area is too small, discard that whole layout.
+	for attempt in MAP_ATTEMPTS:
+		seed_value = requested_seed + attempt
+		land.build(0, seed_value)
+		if field.place(seed_value, land, fx, hero.standing_height()):
+			return true
+	return false
+
+
 func start(lab := false, custom_seed := -1):
+	var requested_seed = custom_seed if custom_seed >= 0 else randi_range(10, 999999)
+	generation_failed = not generate_shift(requested_seed)
+	if generation_failed:
+		push_error("No safe MineOre layout for seed %d" % requested_seed)
+		home()
+		return
 	dev = lab
-	seed_value = custom_seed if custom_seed >= 0 else randi_range(10, 999999)
 	kit = Kit.new(starter, seed_value + 2171)
 	stats = Stats.new()
 	clean = false
@@ -213,6 +234,7 @@ func start(lab := false, custom_seed := -1):
 	delivered = 0
 	bundles = 0
 	warden_reward_pending = false
+	altar_goal = 0
 	kills = 0
 	ready_hint = false
 	toast_time = 0.
@@ -228,12 +250,6 @@ func start(lab := false, custom_seed := -1):
 	swarm.clear()
 	guns.reset(self)
 	fx.clear()
-	# Overlapping ridges can isolate a whole sector. Deterministically
-	# retry the layout, with the tested title map as the final fallback.
-	for layout in [seed_value, seed_value + 1, seed_value + 2, PREVIEW_SEED]:
-		land.build(0, layout)
-		if field.place(layout, land, fx, hero.standing_height()):
-			break
 	hero.place(field.START)
 	hero.body.get_node("LifePack").show()
 	hero.hide()
@@ -439,7 +455,10 @@ func resolve_rewards():
 		# Let the finishing hit land, then reveal the guaranteed drop first.
 		if hitstop <= 0.:
 			warden_reward_pending = false
-			begin_roll(-1, true)
+			begin_roll(-1, Reward.WARDEN)
+	elif altar_goal > 0 and kills >= altar_goal:
+		altar_goal = 0
+		begin_roll(-1, Reward.ALTAR)
 	elif progress >= kit.BONUS_COST:
 		if not field.shards.is_empty():
 			return
@@ -483,12 +502,12 @@ func take(index):
 	enter(PLAY)
 
 
-func begin_roll(tier := -1, from_warden := false):
-	reward = kit.warden_drop() if from_warden else kit.spin(tier)
-	reward.warden = from_warden
+func begin_roll(tier := -1, source := Reward.ORE):
+	reward = kit.warden_drop() if source == Reward.WARDEN else kit.spin(tier)
+	reward.source = source
 	stops = 0
 	awarded = false
-	if not from_warden:
+	if source == Reward.ORE:
 		bundles += 1
 	enter(ROLL)
 
@@ -522,6 +541,19 @@ func accept():
 	enter(PLAY)
 
 
+func interact():
+	if state != PLAY or warden_reward_pending:
+		return
+	if field.near_pad(hero.position):
+		start_shipping()
+	elif altar_goal == 0 and not swarm.guarding() and field.use_altar(hero.position):
+		# Any kills count. The player can keep exploring while the pack pursues.
+		altar_goal = kills + ALTAR_KILLS
+		swarm.ambush(land, hero.position, ahead(), ALTAR_KILLS)
+		pop("ALTAR    /    Defeat %d bugs for a bonus roll" % ALTAR_KILLS, 2.)
+		audio.cue("Drop", 1.2)
+
+
 func start_shipping():
 	if state != PLAY or warden_reward_pending or not field.near_pad(hero.position):
 		return
@@ -531,7 +563,7 @@ func start_shipping():
 	if ore < 1:
 		pop("EMPTY PACK    /    Mine at least one vein.")
 		return
-	if progress >= kit.BONUS_COST or not field.shards.is_empty():
+	if progress >= kit.BONUS_COST or not field.shards.is_empty() or (altar_goal > 0 and kills >= altar_goal):
 		return
 	if swarm.warden == null:
 		enter(DEPOSIT)
@@ -792,7 +824,7 @@ func _input(e):
 				KEY_Q:
 					guns.boost()
 				KEY_E:
-					start_shipping()
+					interact()
 				KEY_ESCAPE, KEY_P:
 					pause_match()
 				KEY_F1:

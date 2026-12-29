@@ -161,6 +161,12 @@ func place(land, hero, forward, i, rush = false):
 	add(p, species(i), land)
 
 
+func ambush(land, hero: Vector3, forward: Vector3, count: int):
+	# Use the current enemy mix without consuming scheduled waves.
+	for i in mini(count, LIMIT - bugs.size()):
+		place(land, hero, forward, scheduled + i + 1, true)
+
+
 func guarding() -> bool:
 	return warden != null and warden.hp > 0.
 

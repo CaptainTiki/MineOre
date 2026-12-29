@@ -14,7 +14,8 @@ func _draw():
 	box(0, 0, w, h, Color(INK, .93))
 	emblem(x, top + 21, GOLD)
 	word(
-		"MINEORE    /    " + ("FINAL" if g.report_from == g.RESULT else "PAUSED"),
+		"MINEORE    /    %s    /    SEED %06d" % [
+			"FINAL" if g.report_from == g.RESULT else "PAUSED", g.seed_value],
 		x + 60,
 		top + 19,
 		16,
