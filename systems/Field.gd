@@ -5,11 +5,17 @@ signal tree_harvested
 signal discovered
 signal cue(key: String, pitch: float)
 signal drill_stopped
+signal reinforcements(count: int)
+signal altar_cleared
 const ORE = preload("res://art/Ore.res")
 const BIO = preload("res://art/Lung.res")
+const CRATE = preload("res://art/Crate.res")
 const ALTAR = preload("res://scenes/Altar.tscn")
 const ALTAR_COLOR = Color("f5aeff")
 const ALTAR_RANGE = 4.6
+const HOLD_RADIUS = 12.
+const HOLD_TIME = 18.
+const CRATE_RANGE = 3.8
 const AMBER = Color("ffbf36")
 const MINT = Color("71ffd7")
 const LANDING = preload("res://systems/Terrain.gd").LANDING
@@ -38,6 +44,11 @@ var rng = RandomNumberGenerator.new()
 var veins = []
 var plants = []
 var altars = []
+var crates: Array[MeshInstance3D] = []
+var holdout = null
+var hold_left := 0.
+var in_zone := false
+var next_wave := 0.
 var shards = []
 var ore_remainder = 0.
 var found = false
@@ -60,11 +71,15 @@ func _ready():
 
 
 func clear():
-	for n in $Veins.get_children() + $Plants.get_children() + $Altars.get_children():
+	for n in $Veins.get_children() + $Plants.get_children() + $Altars.get_children() + $Crates.get_children():
 		n.free()
 	veins.clear()
 	plants.clear()
 	altars.clear()
+	crates.clear()
+	holdout = null
+	hold_left = 0.
+	in_zone = false
 	shards.clear()
 	ore_remainder = 0.
 	active = null
@@ -251,18 +266,56 @@ func make_resource(p, mesh, parent, records, scale_y):
 	instance.scale = Vector3(width, scale_y, width)
 	var record = {"p": instance.position, "mesh": instance, "height": mesh.get_aabb().end.y * scale_y}
 	if mesh == ORE:
-		record.ring = mining_ring(p)
+		record.ring = ground_ring(p, MINE_RANGE, 40)
 		record.progress = 0.
 		record.mesa = instance.position.y > MESA_HEIGHT
 	records.append(record)
 
 
-func mining_ring(center: Vector3) -> PackedVector3Array:
+func ground_ring(center: Vector3, radius: float, sides: int) -> PackedVector3Array:
 	var ring = PackedVector3Array()
-	for i in 40:
-		var offset = Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 40.) * MINE_RANGE
+	for i in sides:
+		var offset = Vector3.RIGHT.rotated(Vector3.UP, TAU * i / sides) * radius
 		ring.append(land.ground(center + offset) + Vector3.UP * .12)
 	return ring
+
+
+func drop_crate(p: Vector3):
+	# A flying or wall-climbing elite can die above an unreachable face.
+	var cell: Vector2i = land.cell_at(p)
+	if not land.trails.is_in_boundsv(cell) or land.trails.is_point_solid(cell):
+		var nearest := INF
+		var site: Vector3 = START
+		for candidate: Vector3 in land.tree_sites:
+			var distance := candidate.distance_squared_to(p)
+			if distance < nearest:
+				nearest = distance
+				site = candidate
+		p = site
+	var chest := MeshInstance3D.new()
+	chest.mesh = CRATE
+	chest.position = land.ground(p) + Vector3.UP * .15
+	chest.basis = Basis(Quaternion(Vector3.UP, land.normal(p)))
+	$Crates.add_child(chest)
+	crates.append(chest)
+	fx.pulse(chest.position + Vector3.UP, AMBER, 3.)
+
+
+func nearby_crate(p: Vector3) -> MeshInstance3D:
+	for chest in crates:
+		if (p.distance_squared_to(chest.position) <= CRATE_RANGE ** 2
+				and land.clear_line(p + Vector3.UP, chest.position + Vector3.UP * .7)):
+			return chest
+	return null
+
+
+func claim_crate(p: Vector3) -> bool:
+	var chest := nearby_crate(p)
+	if not chest:
+		return false
+	crates.erase(chest)
+	chest.free()
+	return true
 
 
 func near_pad(p):
@@ -277,14 +330,43 @@ func nearby_altar(p: Vector3):
 
 
 func use_altar(p: Vector3) -> bool:
-	var altar = nearby_altar(p)
-	if not altar:
+	if holdout:
 		return false
-	altars.erase(altar)
-	altar.node.get_node("Beacon").hide()
-	fx.pulse(altar.p + Vector3.UP, ALTAR_COLOR, 7.)
-	fx.burst(altar.p + Vector3.UP * 2.4, ALTAR_COLOR, 32, 6.)
+	holdout = nearby_altar(p)
+	if not holdout:
+		return false
+	holdout.ring = ground_ring(holdout.p, HOLD_RADIUS, 72)
+	hold_left = HOLD_TIME
+	next_wave = HOLD_TIME * 2. / 3.
+	in_zone = true
+	fx.pulse(holdout.p + Vector3.UP, ALTAR_COLOR, HOLD_RADIUS)
 	return true
+
+
+func _hold(dt: float, p: Vector3):
+	var delta: Vector3 = p - holdout.p
+	var distance := Vector2(delta.x, delta.z).length()
+	in_zone = distance <= HOLD_RADIUS and land.clear_line(p + Vector3.UP, holdout.p + Vector3.UP * 2.)
+	if distance < SCANNER:
+		var ring: PackedVector3Array = holdout.ring
+		for i in ring.size():
+			fx.beam(ring[i - 1], ring[i], ALTAR_COLOR, .12, dt)
+		fx.beam(holdout.p + Vector3.UP * 3., holdout.p + Vector3.UP * 15., ALTAR_COLOR, .1, dt)
+	if not in_zone:
+		return
+	hold_left = maxf(0., hold_left - dt)
+	while next_wave > 0. and hold_left <= next_wave + .000001:
+		reinforcements.emit(8)
+		next_wave -= HOLD_TIME / 3.
+	if hold_left > .000001:
+		return
+	hold_left = 0.
+	holdout.node.get_node("Beacon").hide()
+	fx.burst(holdout.p + Vector3.UP * 2.4, ALTAR_COLOR, 32, 6.)
+	altars.erase(holdout)
+	holdout = null
+	in_zone = false
+	altar_cleared.emit()
 
 
 func harvest(p: Vector3, r: float):
@@ -365,6 +447,8 @@ func update_shards(dt, p):
 func tick(dt, hero, kit, t, previous: Vector3):
 	var p = hero.position
 	var suit = p + Vector3.UP * 1.22
+	if holdout:
+		_hold(dt, p)
 	for altar in altars:
 		altar.core.rotation.y = t * 1.7
 		altar.core.position.y = 2.45 + .18 * sin(2.5 * t)

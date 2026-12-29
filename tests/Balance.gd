@@ -261,11 +261,11 @@ func check_opening():
 		game.starter = id
 		game.start(false, 1437)
 		game.deploy()
-		check(game.swarm.mix == [14, 2, 0], "Opening pack includes two flyers")
+		check(game.swarm.mix == [14, 2, 0, 0, 0], "Opening pack includes two flyers")
 		for b in game.swarm.bugs:
 			check(horizontal(game.hero.position, b.p) > 8., "Leave room to move on deployment")
 		var hits = ceili(game.swarm.HEALTH[0] / game.kit.damage(id))
-		check(hits == 2, "Starter damage for " + game.kit.NAMES[id])
+		check(hits == (1 if id == 3 else 2), "Starter damage for " + game.kit.NAMES[id])
 		for frame in 600:
 			game._process(DT)
 			if game.state != game.PLAY:
@@ -278,27 +278,229 @@ func check_opening():
 
 func check_waves():
 	var swarm = game.swarm
+	var land = game.land
+	var p = game.hero.position
 	swarm.clear()
 	check(is_equal_approx(swarm.SPEED[1], 11.2), "Type 1 flight speed")
-	var count = 0
-	for wave in [[30., 8], [75., 12], [135., 16], [210., 22], [300., 30],
-			[390., 40], [480., 54], [600., 64]]:
+	check(swarm.rate(60.) == 4. and swarm.rate(180.) == 9. and swarm.rate(300.) == 10., "Five-minute rate")
+	check(swarm.due(60.) == 165 and swarm.due(180.) == 945 and swarm.due(300.) == 2133, "Integrated arrivals")
+	for row in [[0., 12, 24., 1.], [60., 25, 42., 1.12], [120., 25, 67.2, 1.24], [300., 45, 186., 1.6]]:
+		swarm.clear()
+		swarm.t = row[0]
+		swarm.scheduled = swarm.due(swarm.t)
+		swarm.next_rush = swarm.t + 75.
+		swarm.advance(0., land, p, game.ahead())
+		check(swarm.bugs.size() == row[1], "Living floor at %s" % row[0])
+		var b = swarm.add(p, 0, land)
+		check(is_equal_approx(b.hp, row[2]) and b.hp == b.peak, "Spawn health at %s" % row[0])
+		check(is_equal_approx(swarm.damage_scale(swarm.t), row[3]), "Damage at %s" % row[0])
+		var prior = swarm.spawned
+		for i in 30:
+			swarm.advance(1. / 30., land, p, game.ahead())
+		check(swarm.spawned - prior == swarm.due(row[0] + 1.) - swarm.due(row[0]), "No floor debt")
 		swarm.bugs.clear()
-		check(swarm.next_rush == wave[0], "Next surge time")
-		swarm.advance(wave[0] - swarm.t - .01, game.land, game.hero.position, game.ahead())
-		check(swarm.spawned == swarm.scheduled + count, "Surge waits for its deadline")
-		swarm.advance(.02, game.land, game.hero.position, game.ahead())
-		count += wave[1]
-		check(swarm.spawned == swarm.scheduled + count, "Surge budget across a frame boundary")
-		if wave[0] == 75.:
-			check(swarm.mix[1] > 0 and swarm.mix[2] > 0, "All three types by the second surge")
+		swarm.advance(DT, land, p, game.ahead())
+		check(swarm.bugs.size() == row[1], "Replenish after a wipe")
 	swarm.clear()
-	var edge = Vector3.RIGHT * game.land.RADIUS
-	for i in 128:
-		swarm.place(game.land, edge, Vector3.FORWARD, i, true)
+	swarm.ambush(land, p, game.ahead(), 100)
+	var dirs = [0, 0, 0]
 	for b in swarm.bugs:
-		check(horizontal(b.p, Vector3.ZERO) <= game.land.RADIUS, "Spawns respect the new perimeter")
-		check(horizontal(b.p, edge) >= 21.99, "Edge spawns leave room to evade")
+		var d = (b.p - p).slide(Vector3.UP).normalized()
+		check(d.dot(game.ahead()) > 0., "Approach from ahead or a flank")
+		dirs[1 if d.x > .8 else (2 if d.x < -.8 else 0)] += 1
+	check(dirs.min() > 10, "Both flanks and front populated")
+	for center in [p, Vector3.RIGHT * land.RADIUS, Vector3.BACK * (land.RADIUS - 6.)]:
+		swarm.clear()
+		for wave in 4:
+			swarm.bugs.clear()
+			var deadline = 75. * (wave + 1)
+			check(swarm.next_rush == deadline, "Next ring surge")
+			swarm.t = deadline - .02
+			swarm.scheduled = swarm.due(swarm.t)
+			swarm.advance(.01, land, center, game.ahead())
+			check(swarm.rushes == wave, "Surge waits for its deadline")
+			var first = swarm.bugs.size()
+			swarm.advance(.02, land, center, game.ahead())
+			check(swarm.rushes == wave + 1 and swarm.gap_until > deadline, "Exactly one surge")
+			var ring = swarm.bugs.slice(first, first + 22 + 4 * wave)
+			check(ring.size() == 22 + 4 * wave, "Ring budget")
+			var side = [0, 0]
+			for b in ring:
+				check(horizontal(b.p, Vector3.ZERO) <= land.RADIUS + .001, "Ring respects the perimeter")
+				check(is_equal_approx(horizontal(b.p, center), 22.), "Ring is equidistant")
+				check(not swarm._in_gap(b.p) and b.kind == swarm.CRAWLER, "Closing melee ring leaves a gap")
+				side[int((b.p - center).cross(swarm.gap_dir).y > 0.)] += 1
+			check(side.min() > 0, "Both sides close in")
+			for i in 64:
+				var at = swarm._approach(land, center, game.ahead(), true)
+				check(horizontal(at, Vector3.ZERO) <= land.RADIUS and horizontal(at, center) >= 21.99,
+					"Wrapping respects perimeter and leaves room to evade")
+				check(not swarm._in_gap(at), "Reinforcements leave the lane clear")
+	swarm.clear()
+	var far = swarm.add(p + Vector3.BACK * 70., swarm.FLYER, land, true)
+	far.hp -= 1.
+	var wounds = far.hp
+	swarm.tick(DT, land, p, game.ahead(), game.fx, Vector3.RIGHT * 8.)
+	check(swarm.bugs.has(far) and far.p.x > p.x and horizontal(far.p, p) <= 32., "Wrap ahead of travel")
+	check(far.hp == wounds and far.elite and is_equal_approx(far.p.y, land.ground(far.p).y + far.air),
+		"Reposition a wounded elite without healing or losing altitude")
+	swarm.clear()
+	for i in swarm.LIMIT:
+		swarm.add(p, swarm.CRAWLER, land)
+	swarm.advance(75., land, p, game.ahead())
+	var outer = swarm.bugs.filter(func(b): return horizontal(b.p, p) > 20.)
+	check(outer.size() == 22 and swarm.spawned == swarm.LIMIT, "Full swarm reforms into a ring")
+
+
+func check_ranged():
+	game.start(false, 1437)
+	game.deploy()
+	var s = game.swarm
+	var land = game.land
+	var p = game.hero.position
+	var terrain = land.heights.duplicate()
+	land.heights.fill(0.)  # Isolate timing and aim from the random terrain.
+	p.y = 0.
+	for dodge in [false, true]:
+		s.clear()
+		game.invuln = 0.
+		var hp = game.hp
+		var bug = s.add(p + Vector3.FORWARD * 15., s.SPITTER, land)
+		bug.wait = 0.
+		var v = Vector3.RIGHT * 6.
+		s.tick(DT, land, p, game.ahead(), game.fx, v)
+		var aim = bug.locked
+		check(bug.wind > 0. and aim.x > p.x + 6., "Lead a moving target through windup and flight")
+		check(is_equal_approx(horizontal(bug.p, p), 15.), "Shooter stops in range")
+		for frame in 32:
+			var at = p + v * (frame + 1) * DT
+			s.tick(DT, land, at, game.ahead(), game.fx, v)
+			game.fx.tick(DT, land)
+		check(bug.locked == aim and s.ranged.bolts.is_empty() and game.hp == hp, "Fixed, harmless tell")
+		var pos = p + v * 32. * DT
+		if dodge:
+			v = -v
+		for frame in 48:
+			pos += v * DT
+			s.tick(DT, land, pos, game.ahead(), game.fx, v)
+			game.fx.tick(DT, land)
+			if frame == 8:
+				check(s.ranged.bolts.size() == 1 and game.hp == hp, "Projectile travels before impact")
+		check((game.hp == hp) == dodge, "Spit connects on course and misses after a direction change")
+	s.clear()
+	var spitter = s.add(p + Vector3.FORWARD * 10., s.SPITTER, land)
+	s.tick(DT, land, p, game.ahead(), game.fx)
+	check(horizontal(spitter.p, p) > 10., "Spitter backs off at close range")
+	spitter.p = p + Vector3.FORWARD * 20.
+	s.tick(DT, land, p, game.ahead(), game.fx)
+	check(horizontal(spitter.p, p) < 20., "Spitter approaches outside its range")
+	for dodge in [false, true]:
+		s.clear()
+		game.invuln = 0.
+		var hp = game.hp
+		var bug = s.add(p + Vector3.FORWARD * 21., s.MORTAR, land)
+		bug.wait = 0.
+		s.tick(DT, land, p, game.ahead(), game.fx)
+		var pos = p + (Vector3.RIGHT * 5. if dodge else Vector3.ZERO)
+		for frame in 59:
+			s.tick(DT, land, pos, game.ahead(), game.fx)
+			game.fx.tick(DT, land)
+		check(bug.locked == p and bug.wind > 0. and game.hp == hp, "Mortar warns on fixed ground for a second")
+		s.tick(DT, land, pos, game.ahead(), game.fx)
+		check(bug.wind <= 0. and (game.hp == hp) == dodge, "Only pilots still in the circle are hit")
+	# Raise a wall halfway through the shot, then test a long frame in the open.
+	s.clear()
+	game.invuln = 0.
+	var hp = game.hp
+	var origin = p + Vector3.UP + Vector3.FORWARD * 15.
+	var row = land.HALF + roundi((p.z - 7.) / land.STEP)
+	for i in land.WIDTH:
+		land.heights[row * land.WIDTH + i] = 5.
+	var blocked = s.add(origin, s.SPITTER, land)
+	blocked.wait = 0.
+	s.tick(DT, land, p, game.ahead(), game.fx)
+	check(blocked.wind == 0., "No telegraph through terrain")
+	for wall in [true, false]:
+		s.ranged.bolts.append(s.Ranged.Bolt.new(origin, p + Vector3.UP))
+		s.ranged.tick(.8, land, p, Vector3.ZERO, game.fx)
+		check(s.ranged.bolts.is_empty() and (game.hp == hp) == wall, "Sweep against terrain and pilot")
+		land.heights.fill(0.)
+	land.heights = terrain
+	s.clear()
+
+
+func check_elites():
+	game.start(false, 1437)
+	game.deploy()
+	var s = game.swarm
+	var p = game.hero.position
+	s.clear()
+	s.t = 89.99
+	s.ambush(game.land, p, game.ahead(), s.LIMIT)
+	check(s.bugs.all(func(b): return not b.elite), "No early elites")
+	s.t = 90.
+	var count = 0
+	for i in 20:
+		s.bugs.clear()
+		s.ambush(game.land, p, game.ahead(), s.LIMIT)
+		count += s.bugs.filter(func(b): return b.elite).size()
+	var share = float(count) / (20 * s.LIMIT)
+	check(share >= .05 and share <= .10, "Elite spawn share from 90 seconds")
+	check(s.mix[s.SPITTER] > 0 and s.mix[s.MORTAR] > 0 and s.mix[s.CHARGER] > 0, "All five species spawn")
+	s.bugs.clear()
+	game.credit(6)
+	var normal = s.add(p, s.SPITTER, game.land)
+	var elite = s.add(p + Vector3.RIGHT * 2., s.SPITTER, game.land, true)
+	check(is_equal_approx(elite.hp, normal.hp * 4.5), "Elite health multiplies the time curve")
+	game.guns.hit(elite, 1., 8, true)
+	check(elite.drift.is_zero_approx(), "Elite ignores blast recoil")
+	game.guns.hit(elite, 9999., 8)
+	game.guns.hit(elite, 9999., 8)
+	game.guns.hit(normal, 9999., 8)
+	check(game.field.crates.size() == 1 and game.crystals.size() == 2, "Elite drops exactly one crate plus XP")
+	game.interact()
+	check(game.state == game.ROLL and game.reward.source == game.Reward.ELITE, "Collect elite loot on demand")
+	check(game.field.crates.is_empty() and game.bundles == 0 and game.progress == 6, "Elite roll preserves ore")
+	game.time = 3.
+	game.roll_tick()
+	game.accept()
+	game.interact()
+	check(game.state == game.PLAY and not game.kit.items.is_empty(), "Claim once")
+	game.field.drop_crate(p)
+	game.start(false, 1437)
+	check(game.field.crates.is_empty() and s.ranged.bolts.is_empty(), "Restart clears drops and hazards")
+
+
+func check_dodging():
+	game.start(false, 1437)
+	game.deploy()
+	var s = game.swarm
+	s.clear()
+	var hero = game.hero
+	var p = hero.position
+	var crawler = s.add(p + Vector3.RIGHT * 4., s.CRAWLER, game.land)
+	var other = s.add(p + Vector3.LEFT * 4., s.CRAWLER, game.land)
+	var charger = s.add(p + Vector3.LEFT * 12., s.CHARGER, game.land)
+	game.guns.hit(crawler, 1., 8)
+	game.guns.hit(other, 1., 8)
+	game.guns.hit(charger, 1., 8, true)
+	check(other.drift.x < 0. and charger.drift.is_zero_approx(), "Independent impulses and immune chargers")
+	for frame in 20:
+		s.tick(DT, game.land, p, game.ahead(), game.fx)
+	var hp = crawler.hp
+	game.guns.hit(crawler, 1., 8, true)
+	check(crawler.drift.is_zero_approx() and crawler.hp == hp - 1., "Rapid hits damage without pinning")
+	s.tick(DT, game.land, p, game.ahead(), game.fx)
+	game.guns.hit(crawler, 1., 8, true)
+	check(crawler.drift.length() > 15., "Full blast impulse returns after 350 ms")
+	hp = game.hp
+	hero.move(DT, game.land, Vector3.FORWARD, false, false, true, 0., game.fx)
+	for frame in 12:
+		game.hurt(10.)
+		hero.move(DT, game.land, Vector3.FORWARD, false, false, false, 0., game.fx)
+	check(game.hp == hp, "The first 200 ms evade damage")
+	game.hurt(10.)
+	check(game.hp == hp - 10. and hero.slide > 0., "Rest of slide remains fast and vulnerable")
 
 
 func check_impacts():
@@ -361,8 +563,10 @@ func check_extraction():
 	game.start_shipping()
 	check(game.state == game.PLAY and swarm.warden == boss, "No duplicate or early launch")
 	swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
-	swarm.advance(30., game.land, hero.position, game.ahead())
-	check(swarm.bugs.size() == 1 and swarm.next_rush == 75., "No surge over the duel")
+	swarm.advance(75., game.land, hero.position, game.ahead())
+	check(swarm.bugs.size() == swarm.LIMIT and swarm.next_rush == 150., "Skip surges in a duel")
+	check(swarm.bugs.all(func(b): return b == boss or horizontal(b.p, hero.position) > 69.),
+		"No wraps into the duel")
 	# The slam only hits when its warning completes. A jumping pilot clears it.
 	boss.p = game.land.ground(hero.position + Vector3.FORWARD * 2.)
 	for jump in [false, true]:
@@ -375,7 +579,8 @@ func check_extraction():
 		for frame in 60:
 			swarm.tick(DT, game.land, at, game.ahead(), game.fx)
 			game.fx.tick(DT, game.land)
-		check(game.hp == before - (0. if jump else 24.), "Slam respects airborne evasion")
+		var damage = 0. if jump else 24. * swarm.damage_scale(swarm.t - 5. * DT)
+		check(absf(before - game.hp - damage) < .01, "Slam respects airborne evasion")
 	boss.p = game.land.ground(hero.position + Vector3.FORWARD * 10.)
 	boss.wait = 0.
 	game.invuln = 0.
@@ -385,7 +590,8 @@ func check_extraction():
 	for frame in 110:
 		swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
 		game.fx.tick(DT, game.land)
-	check(game.hp == health - swarm.CONTACT_DAMAGE[2], "An undodged charge connects")
+	var damage = swarm.CONTACT_DAMAGE[2] * swarm.damage_scale(swarm.t)
+	check(absf(health - game.hp - damage) < .1, "An undodged charge connects")
 	hero.place(game.field.START)
 	swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
 	check(swarm.bugs.has(boss), "Retreat cannot despawn the Warden")
@@ -414,7 +620,7 @@ func check_extraction():
 	game.start_shipping()
 	check(game.state == game.LAUNCH and game.delivered == 16 and game.won, "Launch banks cargo once")
 	game.start(false, 1437)
-	check(swarm.warden == null and swarm.next_rush == 30. and game.hitstop == 0., "Fresh encounter on restart")
+	check(swarm.warden == null and swarm.next_rush == 75. and game.hitstop == 0., "Fresh encounter on restart")
 
 
 func check_harvest():
@@ -562,28 +768,49 @@ func check_altar():
 	var field = game.field
 	var altar = field.altars[0]
 	game.hero.place(altar.p)
-	check(field.nearby_altar(game.hero.position) == altar and game.altar_goal == 0, "Altars are opt-in")
+	check(field.nearby_altar(game.hero.position) == altar and not field.holdout, "Altars are opt-in")
 	game.interact()
 	game.interact()
-	check(not altar.node.get_node("Beacon").visible and field.altars.size() == 3, "One use per altar")
-	check(game.swarm.bugs.size() == 8 and game.swarm.scheduled == 0, "Ambush preserves the wave clock")
-	game.hero.place(field.altars[0].p)
-	game.interact()
-	check(field.altars.size() == 3, "Only one active ambush")
+	check(field.holdout == altar and game.swarm.altars == 1, "Only one activation")
+	check(game.swarm.bugs.size() == 8 and game.swarm.scheduled == 0, "Holdout preserves the wave clock")
+	var hp = game.hp
+	game.swarm._damage(10.)
+	check(is_equal_approx(hp - game.hp, 11.), "One altar adds 10 percent damage")
 	for i in 8:
-		check(game.state == game.PLAY, "Altar waits for all eight kills")
 		game.guns.hit(game.swarm.bugs[i], 500., 8)
+	game.resolve_rewards()
+	check(game.state == game.PLAY and field.hold_left == 18., "Kills cannot skip the holdout")
+	game.hero.place(field.altars[1].p)
+	game.interact()
+	field.tick(20., game.hero, game.kit, 20., game.hero.position)
+	check(field.holdout == altar and not field.in_zone and field.hold_left == 18., "Leave the circle to pause")
+	game.hero.place(altar.p)
+	for i in 3:
+		field.tick(5.99, game.hero, game.kit, 26. + i * 6., altar.p)
 		game.resolve_rewards()
-	check(game.state == game.ROLL and game.reward.source == game.Reward.ALTAR, "Altar bonus away from site")
+		check(game.state == game.PLAY and field.in_zone, "Holdout requires the full 18 seconds")
+	check(game.swarm.spawned == 24 and game.swarm.scheduled == 0, "Two extra holdout waves")
+	field.tick(.03, game.hero, game.kit, 38., altar.p)
+	game.resolve_rewards()
+	check(game.state == game.ROLL and game.reward.source == game.Reward.ALTAR, "Holdout bonus")
+	check(game.reward.tier >= 2 and game.kit.ITEMS[game.reward.loot[0]][2] >= 2, "Rare or better")
+	check(not altar.node.get_node("Beacon").visible and field.altars.size() == 3, "One use per altar")
 	check(game.progress == 6 and game.bundles == 0 and game.ore == 6, "Altar preserves ore progress")
 	game.time = 3.
 	game.roll_tick()
 	game.accept()
 	game.resolve_rewards()
-	check(game.state == game.PLAY and game.altar_goal == 0 and not game.kit.items.is_empty(), "One reward")
+	check(game.state == game.PLAY and not field.holdout and not game.kit.items.is_empty(), "One reward")
 	game.interact()
+	check(not field.holdout and game.swarm.altars == 1, "Cleared altars stay inactive")
+	game.hero.place(field.altars[0].p)
+	game.interact()
+	hp = game.hp
+	game.invuln = 0.
+	game.swarm._damage(10.)
+	check(is_equal_approx(hp - game.hp, 12.), "Altar risk stacks additively")
 	game.start(false, 1437)
-	check(game.altar_goal == 0 and field.altars.size() == 4, "Reset all altars on the next shift")
+	check(not field.holdout and field.altars.size() == 4 and game.swarm.altars == 0, "Reset holdouts and danger")
 
 
 func check_finite_ore():
@@ -802,6 +1029,9 @@ func run():
 	check_jumps()
 	check_opening()
 	check_waves()
+	check_ranged()
+	check_elites()
+	check_dodging()
 	check_impacts()
 	check_extraction()
 	check_harvest()

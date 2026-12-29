@@ -3,17 +3,15 @@ const Kit = preload("res://systems/Loadout.gd")
 const Stats = preload("res://systems/RunStats.gd")
 const AIR = 300.
 const LOW_AIR = 30.
-const XP_PER_BUG = [4., 6., 11.]
-const FIRST_LEVEL_XP = 5 * XP_PER_BUG[0]
+const FIRST_LEVEL_XP = 5 * preload("res://systems/Swarm.gd").XP[0]
 const CRIT_STOP = .033
 const HEAVY_STOP = .05
 const LANDING = 3.5
 const PREVIEW_SEED = 1437
 const MAP_ATTEMPTS = 8
-const ALTAR_KILLS = 8
 const PROFILE = "user://shift.cfg"
 enum { TITLE, DROP, PLAY, PICK, ROLL, DEPOSIT, PAUSE, REPORT, LAUNCH, RECOVER, RESULT }
-enum Reward { ORE, WARDEN, ALTAR }
+enum Reward { ORE, WARDEN, ALTAR, ELITE }
 var state = TITLE
 var report_from = PLAY
 var resume_from = PLAY
@@ -52,7 +50,7 @@ var reward = {}
 var stops = 0
 var awarded = false
 var warden_reward_pending := false
-var altar_goal := 0
+var altar_reward_pending := false
 var toast = ""
 var toast_time = 0.
 var muted = false
@@ -100,6 +98,9 @@ func _ready():
 	swarm.contact.connect(hurt)
 	swarm.surge.connect(surge)
 	swarm.ground_slam.connect(_slam_feedback)
+	swarm.cue.connect(audio.cue)
+	field.reinforcements.connect(_reinforce)
+	field.altar_cleared.connect(func(): altar_reward_pending = true)
 	field.ore_collected.connect(credit)
 	field.tree_harvested.connect(oxygen)
 	field.cue.connect(audio.cue)
@@ -234,7 +235,7 @@ func start(lab := false, custom_seed := -1):
 	delivered = 0
 	bundles = 0
 	warden_reward_pending = false
-	altar_goal = 0
+	altar_reward_pending = false
 	kills = 0
 	ready_hint = false
 	toast_time = 0.
@@ -314,8 +315,12 @@ func found():
 
 
 func surge(n):
-	pop("SWARM    /    %d incoming" % n, 3.2)
+	pop("RING    /    %d closing in. Follow the arrow." % n, 3.)
 	audio.cue("Hurt", .65)
+
+
+func _reinforce(count: int):
+	swarm.ambush(land, hero.position, ahead(), count)
 
 
 func _slam_feedback():
@@ -368,7 +373,7 @@ func breathe(dt):
 
 
 func hurt(n):
-	if invuln > 0. or hero.slide > 0. or hp <= 0.:
+	if invuln > 0. or hero.dodging() or hp <= 0.:
 		return
 	hp -= n
 	stats.received += minf(n, hp + n)
@@ -380,7 +385,7 @@ func hurt(n):
 
 func on_kill(b, explosive):
 	kills += 1
-	if b.kind == 2:
+	if b.kind == swarm.CHARGER:
 		_hitstop(HEAVY_STOP)
 		kick(.14)
 	if b == swarm.warden:
@@ -388,6 +393,9 @@ func on_kill(b, explosive):
 		pop("WARDEN DOWN    /    Bonus drop", 3.)
 		fx.pulse(b.center(), Color("ffc751"), 7.)
 		audio.cue("Receipt", .85)
+	elif b.elite:
+		field.drop_crate(b.p)
+		audio.cue("Receipt", 1.25)
 	if not hero.grounded:
 		stats.air_kills += 1
 	if explosive:
@@ -396,7 +404,7 @@ func on_kill(b, explosive):
 		heal(kit.BASE_HP * kit.effect(kit.BATTERY))
 		stats.from_battery += hp - was
 	heal(kit.BASE_HP * kit.effect(kit.BOUNTY))
-	crystals.append([b.center(), XP_PER_BUG[b.kind], 0.])
+	crystals.append([b.center(), swarm.XP[b.kind], 0.])
 	if crystals.size() > 490:
 		crystals.pop_front()
 
@@ -456,9 +464,9 @@ func resolve_rewards():
 		if hitstop <= 0.:
 			warden_reward_pending = false
 			begin_roll(-1, Reward.WARDEN)
-	elif altar_goal > 0 and kills >= altar_goal:
-		altar_goal = 0
-		begin_roll(-1, Reward.ALTAR)
+	elif altar_reward_pending:
+		altar_reward_pending = false
+		begin_roll(maxi(2, kit.rarity()), Reward.ALTAR)
 	elif progress >= kit.BONUS_COST:
 		if not field.shards.is_empty():
 			return
@@ -542,15 +550,16 @@ func accept():
 
 
 func interact():
-	if state != PLAY or warden_reward_pending:
+	if state != PLAY or warden_reward_pending or altar_reward_pending:
 		return
-	if field.near_pad(hero.position):
+	if field.claim_crate(hero.position):
+		begin_roll(-1, Reward.ELITE)
+	elif field.near_pad(hero.position):
 		start_shipping()
-	elif altar_goal == 0 and not swarm.guarding() and field.use_altar(hero.position):
-		# Any kills count. The player can keep exploring while the pack pursues.
-		altar_goal = kills + ALTAR_KILLS
-		swarm.ambush(land, hero.position, ahead(), ALTAR_KILLS)
-		pop("ALTAR    /    Defeat %d bugs for a bonus roll" % ALTAR_KILLS, 2.)
+	elif not swarm.guarding() and field.use_altar(hero.position):
+		swarm.altars += 1
+		_reinforce(8)
+		pop("Hold the ring for a rare or better drop.", 2.)
 		audio.cue("Drop", 1.2)
 
 
@@ -563,7 +572,7 @@ func start_shipping():
 	if ore < 1:
 		pop("EMPTY PACK    /    Mine at least one vein.")
 		return
-	if progress >= kit.BONUS_COST or not field.shards.is_empty() or (altar_goal > 0 and kills >= altar_goal):
+	if progress >= kit.BONUS_COST or not field.shards.is_empty() or altar_reward_pending:
 		return
 	if swarm.warden == null:
 		enter(DEPOSIT)
@@ -635,7 +644,8 @@ func step(dt):
 		stats.slide_count += 1
 	leap = false
 	crouch = false
-	swarm.tick(dt, land, hero.position, ahead(), fx)
+	var velocity = (hero.position - previous) / dt if dt > 0. else Vector3.ZERO
+	swarm.tick(dt, land, hero.position, ahead(), fx, velocity)
 	if hp <= 0.:
 		die()
 		return

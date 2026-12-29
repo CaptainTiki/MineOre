@@ -67,8 +67,7 @@ const COLORS = [
 const TIER = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY"]
 const TINT = ["dfe9fb", "7cf4ad", "5abaff", "ee86ff", "ffc74e"]
 const MULT = [1., 1.1, 1.25, 1.5, 2.]
-# Two ordinary hits against an opening crawler. Coverage and cadence
-# distinguish the starters before damage, crits and extra projectiles stack.
+# Sun lance drops an opening crawler in one hit. Other starters take two.
 const DMG = [16., 17., 17., 25., 21., 23., 19., 18.]
 const REACH = [11., 18., 12., 24., 6.4, 23., 7.6, 4.3]
 const AREA = [.13, 4.53, 5.55, 5.9, 6.4, .67, 1.21, 1.12]

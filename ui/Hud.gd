@@ -156,12 +156,31 @@ func radar(x, y):
 						draw_circle(b, 10., INK)
 						draw_arc(b, 9., 0., TAU, 24, PAPER, 2., true)
 						glyph(0, b, 7., GOLD)
-					elif e.kind == 2:
+					elif e.kind == g.swarm.CHARGER:
 						draw_rect(Rect2(b - Vector2(4, 4), Vector2(8, 8)), RED)
+					elif e.kind == g.swarm.SPITTER:
+						draw_line(b + Vector2(-4, 3), b + Vector2(4, -3), RED, 3.)
+					elif e.kind == g.swarm.MORTAR:
+						draw_arc(b, 4., 0., TAU, 14, RED, 2., true)
 					else:
-						draw_circle(b, 3.2 if e.kind == 1 else 2.55, Color("ff6e5f"))
+						draw_circle(b, 3.2 if e.kind == g.swarm.FLYER else 2.55, Color("ff6e5f"))
+					if e.elite:
+						draw_arc(b, 6., 0., TAU, 16, PAPER, 1.6, true)
+					if e.wind > 0. and e.kind == g.swarm.SPITTER:
+						draw_line(b, p + (blip(e.locked - pos) * factor).limit_length(r), PAPER, 1.6)
+					if e.wind > 0. and e.kind == g.swarm.MORTAR:
+						var target = p + blip(e.locked - pos) * factor
+						draw_arc(target, g.swarm.ranged.BLAST_RADIUS * factor, 0., TAU, 20, PAPER, 2.)
+	for chest in g.field.crates:
+		var q = blip(chest.position - pos) * factor
+		if q.length() < r - 6:
+			draw_rect(Rect2(p + q - Vector2(5, 4), Vector2(10, 8)), INK)
+			draw_rect(Rect2(p + q - Vector2(5, 4), Vector2(10, 8)), GOLD, false, 2.)
 	for altar in g.field.altars:
 		var offset = blip(altar.p - pos) * factor
+		if altar == g.field.holdout:
+			offset = offset.limit_length(r - 9.)
+			draw_arc(p + offset, 9., 0., TAU, 18, PAPER, 2.)
 		if offset.length() <= r - 7:
 			var center = p + offset
 			draw_colored_polygon(PackedVector2Array([
@@ -178,6 +197,15 @@ func radar(x, y):
 		),
 		PAPER
 	)
+	if g.swarm.t < g.swarm.gap_until:
+		var goal = g.swarm.ring_center + g.swarm.gap_dir * g.swarm.RING_RADIUS
+		var dir = blip(goal - pos).normalized()
+		if (goal - pos).dot(g.swarm.gap_dir) > 0.:
+			var point = p + dir * (r - 10.)
+			var side = dir.orthogonal() * 10.
+			var arrow = PackedVector2Array([point - dir * 13. - side, point, point - dir * 13. + side])
+			draw_polyline(arrow, INK, 9., true)
+			draw_polyline(arrow, PAPER, 5., true)
 
 
 func world_mark(at, name_text, c, offset = 0.):
@@ -201,7 +229,7 @@ func warden_bar(y):
 	if not swarm.in_duel(game.hero.position):
 		hint = "RETURN TO THE ROCKET"
 	elif swarm.slam > 0.:
-		hint = "SLAM    /    JUMP OR SLIDE NOW" if swarm.slam < .45 else "SLAM CHARGING"
+		hint = "SLAM    /    JUMP NOW" if swarm.slam < .5 else "SLAM CHARGING"
 		ink = PAPER
 	elif boss.wind > 0.:
 		hint = "CHARGE    /    DODGE SIDEWAYS"
@@ -240,6 +268,19 @@ func flight():
 				label += "  %d%%" % clampi(roundi(v.progress * 100.), 1, 99)
 			world_mark(v.p + Vector3.UP * (v.height + .6), label, GOLD)
 	var reveal = g.field.SCANNER if g.air <= g.LOW_AIR else 20.
+	var nearby_loot = g.field.nearby_crate(g.hero.position)
+	if not nearby_loot:
+		var closest = null
+		var nearest := 24.
+		for chest in g.field.crates:
+			var distance = g.hero.position.distance_to(chest.position)
+			if distance < nearest and not g.cam.is_position_behind(chest.position):
+				var marker = chest.position + Vector3.UP * 1.6
+				if g.land.clear_line(g.cam.position, marker):
+					closest = marker
+					nearest = distance
+		if closest != null:
+			world_mark(closest, "LOOT  %dm" % ceili(nearest), GOLD)
 	for altar in g.field.altars:
 		var distance = g.hero.position.distance_to(altar.p)
 		if distance < 35.:
@@ -281,12 +322,18 @@ func flight():
 		var credit = String.num(g.progress, 2).trim_suffix(".0")
 		word("%s / %d" % [credit, k.BONUS_COST], 277, 170, 16, SUB, TYPE, 2)
 	bar(46, 189, 230, 7, g.progress / k.BONUS_COST, GOLD)
-	if g.dev:
+	if g.swarm.altars:
+		backing(26, 220, 271, 33)
+		word("ENEMY DAMAGE  +%d%%" % roundi(g.swarm.altars * g.swarm.ALTAR_PENALTY * 100.),
+			45, 242, 17, g.field.ALTAR_COLOR, TYPE)
+	elif g.dev:
 		word("TEST RANGE", 45, 240, 17, GOLD, TYPE)
 	if not tall:
 		backing(26, h - 163, 271, 42)
 		word("[TAB]  SHIFT REPORT", 45, h - 136, 16, SUB, TYPE)
 	var top = 246 if tall else 45
+	if tall and (g.swarm.altars or g.dev):
+		top += 38
 	var width = 355.
 	var left = (w - width) * .5
 	backing(left - 14, top - 20, width + 28, 58)
@@ -297,11 +344,13 @@ func flight():
 	if guarding:
 		warden_bar(notice_y)
 		notice_y += 90
-	if g.altar_goal > 0:
-		var remaining = maxi(0, g.altar_goal - g.kills)
-		backing(w * .5 - 142, notice_y, 284, 30)
-		mid("ALTAR    /    %d KILLS LEFT" % remaining, notice_y + 21, 16, g.field.ALTAR_COLOR, TYPE)
-		notice_y += 35
+	if g.field.holdout:
+		var hint = "HOLD THE RING" if g.field.in_zone else "RETURN TO ALTAR"
+		var remaining = g.field.hold_left
+		backing(left - 14, notice_y, width + 28, 46)
+		mid("%s    /    %.1f s" % [hint, remaining], notice_y + 22, 17, PAPER, TYPE)
+		bar(left, notice_y + 31, width, 6, 1. - remaining / g.field.HOLD_TIME, g.field.ALTAR_COLOR)
+		notice_y += 51
 	if g.toast_time > 0.:
 		var sw = minf(w - 28, g.toast.length() * 10. + 46)
 		backing(w * .5 - sw * .5, notice_y, sw, 36)
@@ -309,7 +358,10 @@ func flight():
 	var until_rush = g.swarm.next_rush - g.swarm.t
 	if until_rush < 10. and not g.swarm.in_duel(g.hero.position):
 		mid("SWARM   /   %d s" % ceili(until_rush), notice_y + 67, 29, RED, TITLE)
-	if g.field.active:
+	if nearby_loot:
+		backing(w * .5 - 157, h * .63, 314, 52)
+		mid("[E]   OPEN ELITE CRATE", h * .63 + 34, 23, GOLD)
+	elif g.field.active:
 		var mining_y = h * .72 if tall else h - 185.
 		var progress = g.field.active.progress
 		backing(w * .5 - 150, mining_y, 300, 62)
@@ -321,10 +373,12 @@ func flight():
 		if g.swarm.warden != null:
 			prompt = "[E]   LAUNCH WITH %d ORE" % g.ore
 		mid(prompt, h * .63 + 36, 24, ICE)
-	elif g.altar_goal == 0 and not guarding and g.field.nearby_altar(g.hero.position):
-		backing(w * .5 - 244, h * .63, 488, 72)
-		mid("[E]   TRIGGER AMBUSH", h * .63 + 30, 23, g.field.ALTAR_COLOR)
-		mid("Defeat %d bugs for a bonus roll" % g.ALTAR_KILLS, h * .63 + 55, 17, PAPER)
+	elif not g.field.holdout and not guarding and g.field.nearby_altar(g.hero.position):
+		backing(w * .5 - 254, h * .63, 508, 74)
+		mid("[E]   HOLD FOR %d s    /    RARE+ LOOT" % g.field.HOLD_TIME,
+			h * .63 + 30, 23, g.field.ALTAR_COLOR)
+		mid("+%d%% enemy damage for the rest of the shift" % roundi(g.swarm.ALTAR_PENALTY * 100.),
+			h * .63 + 56, 17, PAPER)
 	elif g.elapsed < 13 and not guarding:
 		backing(w * .5 - 279, h - 194, 558, 48)
 		mid("Cross gold rings to drill. Pass near trees for O2.", h - 163, 17, PAPER)
@@ -524,7 +578,9 @@ func terminal():
 	if item.source == g.Reward.WARDEN:
 		caption = "FREIGHT WARDEN    /    BONUS DROP"
 	elif item.source == g.Reward.ALTAR:
-		caption = "ALTAR    /    AMBUSH CLEARED"
+		caption = "ALTAR    /    HOLDOUT CLEARED"
+	elif item.source == g.Reward.ELITE:
+		caption = "ELITE    /    SUPPLY CRATE"
 	mid(caption, yy, 17, GOLD, TYPE)
 	mid(
 		("JACKPOT!" if jackpot and item.source != g.Reward.WARDEN else k.TIER[item.tier]) if done else "PROCESSING",
@@ -571,7 +627,7 @@ func terminal():
 		mid(k.item_text(list[0]), y + 89, 19, PAPER)
 		y += 139
 	if age >= .27:
-		var label = ["Back to work", "Claim Warden loot", "Claim altar loot"][item.source]
+		var label = ["Back to work", "Claim Warden loot", "Claim altar loot", "Claim elite loot"][item.source]
 		button("spin", w * .5 - 188, y, 376, 56, label, "SPACE", true)
 		mid("ORE RETAINED     /     %d IN PACK" % g.ore, y + 89, 16, SUB, TYPE)
 
@@ -584,10 +640,10 @@ func pause_page():
 	header("MINEORE     /     " + ("TEST RANGE" if g.dev else "FIELD MANUAL"), "SHIFT PAUSED", y + 8)
 	var rows = [
 		["WASD  /  MOUSE", "Move and look. Guns fire automatically."],
-		["SHIFT  /  CTRL", "Sprint or slide. Jump to carry speed."],
+		["SHIFT  /  CTRL", "Sprint or slide. Dodge for the first 0.2s."],
 		["SPACE  /  SPACE", "Jump and jet jump"],
 		["LMB  /  Q", "Overdrive grants %.1fx fire rate and reach" % g.kit.OVERDRIVE],
-		["E", "Use an altar or interact with the rocket"],
+		["E", "Open elite crates, use altars or extract"],
 		["F1  /  F2  /  F11", "HUD, portrait and fullscreen"],
 		["M  /  H", "Sound and screen shake"],
 		["-  /  =", "Mouse sensitivity  %d%%" % roundi(g.sensitivity / .0028 * 100)]
@@ -606,7 +662,7 @@ func pause_page():
 				["ORE VEINS", "%d sites, %d–%d ore each. Mine each site once." % [
 					g.field.VEIN_COUNT, g.field.MIN_ORE, g.field.MAX_ORE]],
 				["CYAN CROSS", "Pass within %dm of a tree for %s." % [g.field.TREE_REACH, g.kit.tree_label()]],
-				["TRIANGLE", "Altar ambush. Get %d kills for a bonus roll." % g.ALTAR_KILLS],
+				["TRIANGLE", "Hold for %ds. Rare+ loot, +10%% enemy damage." % g.field.HOLD_TIME],
 				["EMPTY TANK", "HP drains and healing stops until refilled."]
 			]
 		)

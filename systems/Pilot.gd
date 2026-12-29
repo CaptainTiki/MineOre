@@ -14,6 +14,8 @@ const JUMP_BUFFER = .10
 const WALK = 8.6
 const RUN = 13.6
 const SLIDE_SPEED = 23.
+const SLIDE_DURATION = .57
+const SLIDE_IFRAMES = .2
 const MAX_SPEED = 32.
 const GRAVITY = 26.
 const AIR_ACCEL = 24.
@@ -48,6 +50,10 @@ func standing_height() -> float:
 
 func horizontal_speed() -> float:
 	return Vector2(velocity.x, velocity.z).length()
+
+
+func dodging() -> bool:
+	return slide > SLIDE_DURATION - SLIDE_IFRAMES + .000001
 
 
 func fit(weapons: Dictionary):
@@ -211,7 +217,7 @@ func move(
 	var v := Vector3(velocity.x, 0, velocity.z)
 	var wish := move_dir * stride(sprint, boosters)
 	if crouch and cooldown <= 0.:
-		slide = .57
+		slide = SLIDE_DURATION
 		cooldown = 1.08
 		var direction := move_dir.normalized() if move_dir.length() > .05 else -basis.z
 		v = direction * maxf(v.length(), SLIDE_SPEED * (1. + boosters))

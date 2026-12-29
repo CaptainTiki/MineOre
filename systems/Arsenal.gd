@@ -86,14 +86,13 @@ func hit(b, amount, id, blast = false):
 	stats.record(id, effective, damage, tiers > 0, b.hp <= 0.)
 	b.flash = 1.
 	var p = b.center()
-	# Keep recoil horizontal even when the pilot fires from above a target.
-	var away = b.p - pilot.position
-	away.y = 0.
-	var impulse := (16. if blast else 12.) + (3.5 if tiers > 0 else 0.)
-	if b.kind == 2:
-		impulse *= .35 if b == swarm.warden else .7
-	if b != swarm.warden or swarm.slam <= 0.:
-		b.drift = away.normalized() * maxf(impulse, b.drift.length())
+	# All weapons and secondary hits share just the target's impulse timer.
+	if not b.elite and b.kind != swarm.CHARGER and b.knockback_left <= .000001:
+		var away = b.p - pilot.position
+		away.y = 0.
+		var impulse := (16. if blast else 12.) + (3.5 if tiers > 0 else 0.)
+		b.drift = away.normalized() * impulse
+		b.knockback_left = swarm.KNOCKBACK_DELAY
 	impact.emit(p, damage, tiers > 0, b.hp <= 0.)
 	var blood = Color(swarm.BLOOD[b.kind])
 	if b.hp > 0.:
