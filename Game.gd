@@ -66,7 +66,6 @@ var result = ""
 var closing = false
 var qa = false
 var next_draft = 0.
-var ready_hint = false
 @onready var land = $Terrain
 @onready var hero = $Pilot
 @onready var cam = $Camera
@@ -237,7 +236,6 @@ func start(lab := false, custom_seed := -1):
 	warden_reward_pending = false
 	altar_reward_pending = false
 	kills = 0
-	ready_hint = false
 	toast_time = 0.
 	won = false
 	result = ""
@@ -261,7 +259,7 @@ func start(lab := false, custom_seed := -1):
 
 
 func deploy():
-	field.pod.hide()
+	field.deploy()
 	hero.show()
 	swarm.opening(land, hero.position)
 	fx.clear()
@@ -659,9 +657,6 @@ func step(dt):
 	if hp <= 0.:
 		die()
 		return
-	if not ready_hint and elapsed > 48. and not field.found:
-		pop("Survey complete    /    Rocket bearing online", 3.)
-		ready_hint = true
 	resolve_rewards()
 
 

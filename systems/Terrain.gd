@@ -7,6 +7,9 @@ const WIDTH = 2 * ceili((RADIUS + 60.) / STEP) + 1
 const HALF = (WIDTH - 1) / 2
 const MAX_SLOPE = .82
 const LANDING = Vector2(0, 38)
+# Allow for the full camera orbit, including a slide jump and the starter jet.
+const LANDING_VIEW_RADIUS = 9.
+const LANDING_VIEW_HEIGHT = 16.
 const PALETTES = [
 	# zenith, dusk, mist, planet, basalt, gravel, glints, key, fill
 	["0c0b31", "713f92", "ffa98b", "fb834d", "232047", "827398", "5fffe0", "ffd0a8", "a5b5ff"],
@@ -70,12 +73,25 @@ class Mesa:
 
 func lay_out_mesas():
 	mesas.clear()
-	# Start with a few long ridges, then fit smaller shelves into the gaps.
-	# A shared rock direction gives each seed its own grain without fixing
-	# the number or positions of the passes.
+	# Give the landing valley three distinct cliff faces. Vary the passes
+	# between them, keeping the first vein and the opening pack in the clear.
 	var grain := rng.randf_range(-PI, PI)
-	var ridges := rng.randi_range(2, 4)
-	var count := rng.randi_range(14, 20)
+	for i in 3:
+		var angle := grain + i * TAU / 3. + rng.randf_range(-.16, .16)
+		var normal := Vector2.from_angle(angle)
+		var width := rng.randf_range(18., 24.)
+		var length := rng.randf_range(61., 70.) if i == 0 else rng.randf_range(44., 62.)
+		var distance := rng.randf_range(39., 50.) + width
+		var center := LANDING + normal * distance + normal.orthogonal() * rng.randf_range(-8., 8.)
+		var rise := rng.randf_range(24., 29.) if i == 0 else rng.randf_range(18., 25.)
+		# Put the long approach on the far side of the main bluff. Another
+		# shelf has a ramp on the valley side that leads up to an overlook.
+		var ridge := Mesa.new(center, angle - PI / 2., Vector2(length, width), rise, i == 1)
+		ridge.direction = 1. if rng.randf() < .5 else -1.
+		mesas.append(ridge)
+	# Long ridges and smaller shelves break up the routes beyond the passes.
+	var ridges := rng.randi_range(2, 3)
+	var count := rng.randi_range(12, 16)
 	for i in count:
 		for attempt in 64:
 			var long_ridge := i < ridges
@@ -86,8 +102,7 @@ func lay_out_mesas():
 			var rise := rng.randf_range(16., 23.) if long_ridge else rng.randf_range(9., 20.)
 			var paired := length > 40. and rng.randf() < .65
 			var shelf := Mesa.new(center, angle, size, rise, paired)
-			# Keep the pod, first vein and opening pack clear in every direction.
-			if shelf.clearance(LANDING) < 34.:
+			if shelf.clearance(LANDING) < 65.:
 				continue
 			var crowded := false
 			for other: Mesa in mesas:
@@ -272,6 +287,48 @@ func camera_point(anchor: Vector3, desired: Vector3) -> Vector3:
 	return point.move_toward(anchor, .24) if distance < 1. else point
 
 
+func screens_landing(tip: Vector3) -> bool:
+	# Find a continuous wall of rock across the entire view corridor.
+	# A single ray to the pad center misses the nose and angled camera views.
+	var delta := Vector2(tip.x, tip.z) - LANDING
+	var along := 0 if absf(delta.x) >= absf(delta.y) else 1
+	var across := 1 - along
+	var span := absf(delta[along])
+	if span <= LANDING_VIEW_RADIUS * 2.:
+		return false
+	var width := LANDING_VIEW_RADIUS * delta.length() / span
+	var top := maxf(LANDING_VIEW_HEIGHT, tip.y + .5)
+	var start := roundi(LANDING[along] / STEP)
+	var margin := ceili(LANDING_VIEW_RADIUS / STEP) + 1
+	for i in range(margin, floori(span / STEP) - margin):
+		var row := start + i * signi(roundi(delta[along]))
+		var fraction := (row * STEP - LANDING[along]) / delta[along]
+		var center := LANDING[across] + delta[across] * fraction
+		var covered := true
+		# On a grid line, height varies linearly between adjacent vertices.
+		for col in range(floori((center - width) / STEP), ceili((center + width) / STEP) + 1):
+			var cell := Vector2i(row, col) if along == 0 else Vector2i(col, row)
+			if heights[(cell.y + HALF) * WIDTH + cell.x + HALF] < top:
+				covered = false
+				break
+		if covered:
+			return true
+	return false
+
+
+func walking_distance(a: Vector3, b: Vector3) -> float:
+	var path := walking_route(a, b)
+	if path.is_empty():
+		return INF
+	var prev := Vector2(a.x, a.z)
+	var length := 0.
+	for cell in path:
+		var next := (Vector2(cell) + Vector2(.5, .5)) * STEP
+		length += prev.distance_to(next)
+		prev = next
+	return length + prev.distance_to(Vector2(b.x, b.z))
+
+
 # Only offer sites connected to the landing by walkable triangles. Keep
 # more level ground around mining rings and the freight rocket than trees.
 func find_sites():
@@ -402,11 +459,14 @@ func scatter_detail():
 		for iz in range(-cells, cells):
 			for species in range(5):
 				var transforms = []
-				var count = [122, 21, 0, 0, 29][species]
+				var count = [48, 9, 0, 0, 10][species]
 				for j in count:
 					var x = (ix + rng.randf()) * 54.
 					var z = (iz + rng.randf()) * 54.
-					if x * x + z * z > limit * limit:
+					if x * x + z * z > limit * limit or Vector2(x, z).distance_squared_to(LANDING) < 10. ** 2:
+						continue
+					# Leave stretches of open ground between patches of loose rock.
+					if noise.get_noise_2d(x * 2.6, z * 2.6) < -.18:
 						continue
 					if gradient_at(x, z).length_squared() > MAX_SLOPE * MAX_SLOPE:
 						continue
@@ -415,11 +475,9 @@ func scatter_detail():
 					var sz = rng.randf_range(.13, .63)
 					if species == 1:
 						sz = rng.randf_range(.4, .87)
-					if species == 3:
-						sz = rng.randf_range(.24, .94)
 					if species == 4:
-						sz = rng.randf_range(.49, 1.14)
-						if noise.get_noise_2d(x * 3., z * 3.) < .01:
+						sz = rng.randf_range(.35, .75)
+						if noise.get_noise_2d(x * 3., z * 3.) < .13:
 							continue
 					transforms.append(
 						Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * sz), v)

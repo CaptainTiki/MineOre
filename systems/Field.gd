@@ -26,18 +26,23 @@ const SHATTER_SPEED = 18.
 const MESA_HEIGHT = 8.
 const DEPOSIT_RANGE = 7.6
 const SCANNER = 52.
-const VEIN_COUNT = 26
-const TREE_COUNT = 32
-const ROUTE_TREES = 24
+const VEIN_COUNT = 12
+const TREE_COUNT = 16
+const ROUTE_TREES = 12
+const TREE_MIN_HEIGHT = 3.4 # Multiples of standing pilot height.
+const TREE_MAX_HEIGHT = 4.1
 const TREE_RADIUS = .81
 const TREE_REACH = 4.
-const VEIN_GAP = 40.
-const PREFERRED_GAP = 46.
-const ALTAR_COUNT = 4
-const ALTAR_GAP = 72.
+const VEIN_GAP = 56.
+const PREFERRED_GAP = 66.
+const ALTAR_COUNT = 2
+const ALTAR_GAP = 92.
 const MIN_PAD_DISTANCE = 130.
 const MAX_PAD_DISTANCE = 195.
-const TREE_GAP = 22.
+const MIN_ROUTE_LENGTH = 210.
+const MAX_ROUTE_LENGTH = 390.
+const MIN_DETOUR = 1.4
+const TREE_GAP = 32.
 const MIN_ORE = 5
 const MAX_ORE = 10
 var rng = RandomNumberGenerator.new()
@@ -98,7 +103,7 @@ func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	# Plan the entire shift before instantiating any resources. A failed
 	# scatter can try another set of locations on the same terrain.
 	var plan = {}
-	for gap in [PREFERRED_GAP, 43., VEIN_GAP]:
+	for gap in [PREFERRED_GAP, 61., VEIN_GAP]:
 		plan = plan_sites(gap)
 		if not plan.is_empty():
 			break
@@ -107,6 +112,8 @@ func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	pad = plan.pad
 	visible = true
 	$Pad.position = pad
+	# Keep the high-altitude fly-in from revealing the destination.
+	$Pad.hide()
 	ship.position = Vector3.ZERO
 	drone.hide()
 	pack.hide()
@@ -120,7 +127,7 @@ func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	for p in plan.ore:
 		make_resource(p, ORE, $Veins, veins, rng.randf_range(.89, 1.18))
 	for p in plan.trees:
-		var height = pilot_height * rng.randf_range(1.5, 2.)
+		var height = pilot_height * rng.randf_range(TREE_MIN_HEIGHT, TREE_MAX_HEIGHT)
 		# The roots are buried. Scale from the ground to the top of the crown.
 		make_resource(p, BIO, $Plants, plants, height / BIO.get_aabb().end.y)
 	# Roll once per vein after placement. Leaving and returning cannot reroll it.
@@ -135,12 +142,17 @@ func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	return true
 
 
+func deploy():
+	pod.hide()
+	$Pad.show()
+
+
 func plan_sites(gap: float) -> Dictionary:
-	var rocket := choose_pad()
-	if not rocket.is_finite():
-		return {}
 	var first := opening_vein()
 	if not first.is_finite():
+		return {}
+	var rocket := choose_pad(first)
+	if not rocket.is_finite():
 		return {}
 	var minerals: Array[Vector3] = []
 	for site: Vector3 in land.ore_sites:
@@ -161,15 +173,18 @@ func plan_sites(gap: float) -> Dictionary:
 		return {}
 	stops.append_array(shrines)
 	var trees := scatter(route_sites(stops), ROUTE_TREES, TREE_GAP, stops)
+	if trees.size() < TREE_COUNT / 2:
+		return {}
 	trees.append_array(scatter(land.tree_sites, TREE_COUNT - trees.size(), TREE_GAP, stops + trees))
 	if trees.size() < TREE_COUNT:
 		return {}
 	return {"pad": rocket, "ore": deposits, "altars": shrines, "trees": trees}
 
 
-func choose_pad() -> Vector3:
-	# Any bearing is fair. Only accept a full-size clearing with a
-	# complete walking route from the drop pod, even on top of a mesa.
+func choose_pad(first := START) -> Vector3:
+	# The terrain must hide the whole ship from the landing and the first
+	# mining stop, with a real detour and a finish reachable on foot.
+	var height: float = ship.get_aabb().end.y
 	var sites: Array[Vector3] = []
 	for p: Vector3 in land.pad_sites:
 		var distance := Vector2(p.x, p.z).distance_to(LANDING)
@@ -177,7 +192,12 @@ func choose_pad() -> Vector3:
 			sites.append(p)
 	while not sites.is_empty():
 		var p: Vector3 = sites.pop_at(rng.randi_range(0, sites.size() - 1))
-		if not land.walking_route(START, p).is_empty():
+		var tip := p + Vector3.UP * height
+		if not land.screens_landing(tip) or land.clear_line(first + Vector3.UP * 9., tip):
+			continue
+		var direct := Vector2(p.x, p.z).distance_to(LANDING)
+		var walk: float = land.walking_distance(START, p)
+		if walk >= maxf(MIN_ROUTE_LENGTH, direct * MIN_DETOUR) and walk <= MAX_ROUTE_LENGTH:
 			return p
 	return Vector3.INF
 
@@ -211,7 +231,7 @@ func route_sites(stops: Array) -> Array[Vector3]:
 		for j in i:
 			var b: Vector3 = stops[j]
 			var distance := a.distance_to(b)
-			if distance < TREE_GAP * 2. or distance > SCANNER * 2.:
+			if distance < TREE_GAP * 2. or distance > SCANNER * 3.:
 				continue
 			var site: Vector3 = land.tree_on_route(a, b)
 			if site.is_finite():
@@ -262,7 +282,7 @@ func make_resource(p, mesh, parent, records, scale_y):
 	parent.add_child(instance)
 	instance.position = land.ground(p)
 	instance.rotation.y = rng.randf() * TAU
-	var width = rng.randf_range(.86, 1.04) if mesh == BIO else scale_y
+	var width = scale_y * rng.randf_range(.72, .84) if mesh == BIO else scale_y
 	instance.scale = Vector3(width, scale_y, width)
 	var record = {"p": instance.position, "mesh": instance, "height": mesh.get_aabb().end.y * scale_y}
 	if mesh == ORE:
@@ -460,7 +480,8 @@ func tick(dt, hero, kit, t, previous: Vector3):
 		# Sweep near the boots so skimming the top of a crystal still counts.
 		var boots := Vector3.UP * .5
 		shatter_on_path(previous + boots, p + boots, kit, .75)
-	if not found and pad.distance_to(p) < SCANNER + 5.:
+	if (not found and pad.distance_to(p) <= SCANNER
+			and land.clear_line(suit, pad + Vector3.UP * 9.)):
 		found = true
 		discovered.emit()
 	if found:

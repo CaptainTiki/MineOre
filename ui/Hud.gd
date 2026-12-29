@@ -187,7 +187,7 @@ func radar(x, y):
 				center + Vector2(0, -7), center + Vector2(7, 5), center + Vector2(-7, 5)
 			]), g.field.ALTAR_COLOR)
 			draw_circle(center, 2., INK)
-	if g.field.found or g.ready_hint:
+	if g.field.found:
 		var pad = p + (blip(g.field.pad - pos) * factor).limit_length(r - 9.)
 		draw_circle(pad, 10, ICE)
 		word("R", pad.x, pad.y + 6, 16, INK, BOLD, 1)
@@ -286,9 +286,12 @@ func flight():
 		if distance < 35.:
 			world_mark(altar.p + Vector3.UP * 4.2, "ALTAR  %dm" % ceili(distance), g.field.ALTAR_COLOR)
 	for v in g.field.plants:
-		if g.hero.position.distance_to(v.p) < reveal:
-			world_mark(v.p + Vector3.UP * (v.height + .4), k.tree_label(), ICE)
-	if g.field.found or g.ready_hint:
+		var distance = g.hero.position.distance_to(v.p)
+		if distance < reveal:
+			# Let the label come down the trunk when the crown is above the camera.
+			var label_height = minf(v.height + .4, 3.5 + distance * .32)
+			world_mark(v.p + Vector3.UP * label_height, k.tree_label(), ICE)
+	if g.field.found:
 		var d = g.field.pad - g.hero.position
 		if d.length() > g.field.DEPOSIT_RANGE:
 			var at = g.field.pad + Vector3.UP * 9.
@@ -663,11 +666,12 @@ func pause_page():
 					g.field.VEIN_COUNT, g.field.MIN_ORE, g.field.MAX_ORE]],
 				["CYAN CROSS", "Pass within %dm of a tree for %s." % [g.field.TREE_REACH, g.kit.tree_label()]],
 				["TRIANGLE", "Hold for %ds. Rare+ loot, +10%% enemy damage." % g.field.HOLD_TIME],
+				["ROCKET", "Clear sight within %dm saves its location." % g.field.SCANNER],
 				["EMPTY TANK", "HP drains and healing stops until refilled."]
 			]
 		)
 	for i in rows.size():
-		var at = y + 133 + i * (39 if g.dev else 29)
+		var at = y + 133 + i * (39 if g.dev else 27)
 		word(rows[i][0], x, at, 16, BLUE, TYPE)
 		word(rows[i][1], x + 211, at, 18, PAPER)
 	button("resume", x, y + 518, 624, 54, "Resume", "ESC", true)
