@@ -4,13 +4,15 @@ signal killed(bug, blast)
 signal impact(p: Vector3, amount: float, crit: bool, lethal: bool)
 signal hit_ground(p: Vector3, radius: float)
 signal shot_path(a: Vector3, b: Vector3)
+signal explosion(center: Vector3, radius: float)
 signal cue(kind: String)
 signal shock(force: float)
 const CYAN = Color("78faff")
 const GOLD = Color("ff9f27")
 const PINK = Color("ff44ab")
 const MINT = Color("52ffbe")
-const PROC = ["Fission", "Echo chamber", "Supernova"]
+enum { FISSION = 8, ECHO, NOVA, RELAY, SPLITTER }
+const PROC = ["Fission", "Echo chamber", "Supernova", "Arc relay", "Splitter"]
 const SAW = preload("res://art/Saw.res")
 var kit
 var stats
@@ -24,6 +26,7 @@ var recovery = 0.
 var rockets = []
 var delayed = []
 var spin = 0.
+var relay_hits = 0
 var saws: MultiMesh
 
 
@@ -49,6 +52,7 @@ func reset(g):
 	power_time = 0.
 	recovery = 0.
 	spin = 0.
+	relay_hits = 0
 	saws.visible_instance_count = 0
 
 
@@ -94,18 +98,51 @@ func hit(b, amount, id, blast = false):
 	var blood = Color(swarm.BLOOD[b.kind])
 	if b.hp > 0.:
 		fx.burst(p, blood, 3, 2.7)
-		return
+	else:
+		_kill(b, id, blast, p, blood)
+	# Only weapon hits start new forks. A shard can't recursively split itself.
+	if id < FISSION:
+		if kit.stacks(kit.RELAY) > 0:
+			relay_hits += 1
+			if relay_hits % 4 == 0:
+				_fork(b, amount, RELAY, kit.effect(kit.RELAY))
+		if b.hp <= 0. and kit.stacks(kit.SPLITTER) > 0:
+			_fork(b, amount, SPLITTER, kit.effect(kit.SPLITTER))
+
+
+func _fork(source, amount: float, effect: int, count: int):
+	var origin = source.center()
+	var seen = [source]
+	for i in count:
+		var target = swarm.target(origin, 8., land, seen)
+		if not target:
+			break
+		seen.append(target)
+		var point = target.center()
+		if effect == RELAY:
+			bolt(origin, point)
+		else:
+			fx.beam(origin, point, GOLD, .13, .18)
+			fx.orb(point, GOLD, .35)
+		shot_path.emit(origin, point)
+		hit(target, amount * .75, effect)
+		if effect == RELAY:
+			origin = point
+
+
+func _kill(b, id, blast, p, blood):
 	fx.splatter(p, blood, b.size, land)
 	fx.fragments(p, blood, b.size)
 	fx.burst(p, blood, 17, 5.4 + b.size)
 	kit.track_kill()
 	killed.emit(b, blast)
 	var chance_to_burst = kit.effect(kit.FISSION)
-	if chance_to_burst > 0. and randf() < chance_to_burst:
-		schedule(.13, p, 4.7 * (1. + kit.value(8)), b.peak * .25, Color("a7ff34"), 8)
+	if id != FISSION and chance_to_burst > 0. and randf() < chance_to_burst:
+		var damage = b.peak * maxf(1., chance_to_burst)
+		schedule(.13, p, 6. * (1. + kit.value(8)), damage, Color("a7ff34"), FISSION)
 	var nova = kit.effect(kit.NOVA)
 	if nova > 0. and kit.scored % 12 == 0:
-		schedule(.19, p, 12., b.peak * nova, GOLD, 10)
+		schedule(.19, p, 12., b.peak * nova, GOLD, NOVA)
 
 
 func explode(p, r, damage, tint, id):
@@ -115,14 +152,15 @@ func explode(p, r, damage, tint, id):
 	if p.distance_squared_to(pilot.position) < 500.:
 		shock.emit(.065)
 	hit_ground.emit(p, r)
+	explosion.emit(p, r)
 	cue.emit("Blast")
 	for b in swarm.bugs:
 		if (b.hp > 0. and b.center().distance_to(p) <= r + b.size * .5
 				and land.clear_line(p, b.center())):
 			hit(b, damage, id, true)
 	var echo = kit.effect(kit.ECHO)
-	if echo > 0. and id in [1, 3, 4]:
-		schedule(.35, p, r, kit.DMG[id] * echo, tint, 9)
+	if echo > 0. and id in kit.BLAST_WEAPONS:
+		schedule(.35, p, r, damage * echo, tint, ECHO)
 
 
 func bolt(a: Vector3, b: Vector3):
@@ -145,7 +183,8 @@ func fire(id: int):
 	var b = swarm.target(from, radius, land)
 	if not b:
 		return
-	cd[id] += 1. / kit.rate(id, power_time > 0.)
+	# Keep cooldowns in base seconds so Overdrive also speeds up a partial cooldown.
+	cd[id] += 1. / kit.rate(id)
 	var shots = kit.count(id)
 	var count = floori(shots) + int(randf() < fposmod(shots, 1.))
 	var p = b.center()
@@ -318,7 +357,8 @@ func orbit(dt):
 
 func tick(dt):
 	recovery = maxf(0., recovery - dt)
-	stats.od_seconds += minf(dt, power_time)
+	var boosted_seconds := minf(dt, power_time)
+	stats.od_seconds += boosted_seconds
 	power_time = maxf(0., power_time - dt)
 	for id in kit.weapons:
 		if id == 7:
@@ -327,7 +367,7 @@ func tick(dt):
 		# Carry frame overshoot between salvos so small rate gains take effect.
 		# If there was no target, discard any debt instead of banking shots.
 		if cd[id] > 0.:
-			cd[id] -= dt
+			cd[id] -= dt + boosted_seconds * (kit.OVERDRIVE - 1.)
 		if cd[id] <= 0.:
 			fire(id)
 			cd[id] = maxf(cd[id], 0.)

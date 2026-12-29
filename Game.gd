@@ -47,6 +47,7 @@ var cards = []
 var reward = {}
 var stops = 0
 var awarded = false
+var warden_reward_pending := false
 var toast = ""
 var toast_time = 0.
 var muted = false
@@ -87,6 +88,7 @@ func _ready():
 	guns.impact.connect(mark_hit)
 	guns.hit_ground.connect(field.harvest)
 	guns.shot_path.connect(func(a, b): field.shatter_on_path(a, b, kit))
+	guns.explosion.connect(func(p, radius): field.shatter_on_path(p, p, kit, radius))
 	guns.shock.connect(kick)
 	guns.cue.connect(audio.cue)
 	swarm.contact.connect(hurt)
@@ -209,6 +211,7 @@ func start(lab := false, custom_seed := -1):
 	progress = 0.
 	delivered = 0
 	bundles = 0
+	warden_reward_pending = false
 	kills = 0
 	ready_hint = false
 	toast_time = 0.
@@ -357,7 +360,8 @@ func on_kill(b, explosive):
 		_hitstop(HEAVY_STOP)
 		kick(.14)
 	if b == swarm.warden:
-		pop("WARDEN DOWN    /    Return to the rocket to launch", 4.)
+		warden_reward_pending = true
+		pop("WARDEN DOWN    /    Bonus drop", 3.)
 		fx.pulse(b.center(), Color("ffc751"), 7.)
 		audio.cue("Receipt", .85)
 	if not hero.grounded:
@@ -423,7 +427,12 @@ func collect(dt):
 func resolve_rewards():
 	if state != PLAY:
 		return
-	if progress >= kit.BONUS_COST:
+	if warden_reward_pending:
+		# Let the finishing hit land, then reveal the guaranteed drop first.
+		if hitstop <= 0.:
+			warden_reward_pending = false
+			begin_roll(-1, true)
+	elif progress >= kit.BONUS_COST:
 		if not field.shards.is_empty():
 			return
 		progress -= kit.BONUS_COST
@@ -449,12 +458,16 @@ func take(index):
 		return
 	var c = cards[index]
 	var before = kit.maximum()
+	var jets_before = kit.jet_count()
 	kit.take(c)
+	hero.jets += kit.jet_count() - jets_before
 	hp += kit.maximum() - before
 	if c.new:
 		hero.fit(kit.weapons)
 	next_draft = elapsed + 2.7
 	var message = kit.NAMES[c.id].to_upper() + "    /    RANK %d" % kit.rank(c.id)
+	if kit.jet_count() > jets_before:
+		message += "    /    +1 AIR JUMP"
 	fx.flash(hero.position, Color("ffca53"), 3.)
 	fx.burst(hero.position + Vector3.UP, Color("ffe891"), 22, 4.)
 	pop(message)
@@ -462,11 +475,13 @@ func take(index):
 	enter(PLAY)
 
 
-func begin_roll(tier := -1):
-	reward = kit.spin(tier)
+func begin_roll(tier := -1, from_warden := false):
+	reward = kit.warden_drop() if from_warden else kit.spin(tier)
+	reward.warden = from_warden
 	stops = 0
 	awarded = false
-	bundles += 1
+	if not from_warden:
+		bundles += 1
 	enter(ROLL)
 
 
@@ -500,7 +515,7 @@ func accept():
 
 
 func start_shipping():
-	if state != PLAY or not field.near_pad(hero.position):
+	if state != PLAY or warden_reward_pending or not field.near_pad(hero.position):
 		return
 	if swarm.guarding():
 		pop("LAUNCH LOCKED    /    Defeat the Freight Warden")
@@ -574,7 +589,7 @@ func step(dt):
 	var dir = Vector3(move.x, 0., move.y).rotated(Vector3.UP, yaw)
 	var previous = hero.position
 	var sliding = hero.slide > 0.
-	hero.move(dt, land, dir, Input.is_key_pressed(KEY_SHIFT), leap, crouch, kit.boots(), fx)
+	hero.move(dt, land, dir, Input.is_key_pressed(KEY_SHIFT), leap, crouch, kit.boots(), fx, kit.jet_count())
 	stats.distance += previous.distance_to(hero.position)
 	if hero.slide > 0. and not sliding:
 		stats.slide_count += 1
@@ -615,6 +630,9 @@ func _process(dt):
 		var frozen := minf(dt, hitstop)
 		hitstop -= frozen
 		dt -= frozen
+		if warden_reward_pending and hitstop <= 0.:
+			resolve_rewards()
+			return
 		if dt <= 0.:
 			return
 	time += dt
@@ -776,6 +794,7 @@ func _input(e):
 					KEY_F3:
 						swarm.t += 60.
 						elapsed += 60.
+						field.respawn_veins(60.)
 						swarm.scheduled = swarm.due(swarm.t)
 						for second in 60:
 							breathe(1.)

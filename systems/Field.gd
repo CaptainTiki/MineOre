@@ -14,6 +14,9 @@ const START = Vector3(LANDING.x, 0, LANDING.y)
 const MINE_RANGE = 4.6
 const DRILL_DECAY = .08
 const SHATTER_SPEED = 18.
+const MESA_HEIGHT = 8.
+const VEIN_RESPAWN = 120.
+const MESA_RESPAWN = 75.
 const DEPOSIT_RANGE = 7.6
 const SCANNER = 52.
 const VEIN_COUNT = 10
@@ -25,6 +28,7 @@ const MAX_ORE = 10
 const SCATTER_RADIUS = 132.
 var rng = RandomNumberGenerator.new()
 var veins = []
+var depleted = []
 var plants = []
 var shards = []
 var ore_remainder = 0.
@@ -51,6 +55,7 @@ func clear():
 	for n in $Veins.get_children() + $Plants.get_children():
 		n.free()
 	veins.clear()
+	depleted.clear()
 	plants.clear()
 	shards.clear()
 	ore_remainder = 0.
@@ -140,7 +145,7 @@ func scatter(sites: Array[Vector3], count: int, gap: float, excluded: Array) -> 
 			if nearest[i] < gap:
 				continue
 			var rank := minf(nearest[i], gap * 1.5) + rng.randf() * gap * .38
-			if gap == VEIN_GAP and n % 3 == 0 and candidates[i].y > 8.:
+			if gap == VEIN_GAP and n % 3 == 0 and candidates[i].y > MESA_HEIGHT:
 				rank += gap
 			if rank > score:
 				best = i
@@ -166,6 +171,7 @@ func make_resource(p, mesh, parent, records, scale_y):
 	if mesh == ORE:
 		record.ring = mining_ring(p)
 		record.progress = 0.
+		record.mesa = instance.position.y > MESA_HEIGHT
 	records.append(record)
 
 
@@ -194,14 +200,14 @@ func harvest(p, r):
 		tree_harvested.emit()
 
 
-# Only the crystal itself breaks on impact. Sweep the path so even a fast
-# slide or projectile can make contact between frames.
+# Sweep the crystal for shots and fast movement. A blast uses its center
+# and radius, with the same terrain obstruction test as a direct hit.
 func shatter_on_path(a: Vector3, b: Vector3, kit, padding := 0.):
 	for i in range(veins.size() - 1, -1, -1):
 		var v = veins[i]
 		var core: Vector3 = v.p + Vector3.UP * v.height * .5
 		var radius: float = v.height * .36 + padding
-		var closest := Geometry3D.get_closest_point_to_segment(core, a, b)
+		var closest := a if a == b else Geometry3D.get_closest_point_to_segment(core, a, b)
 		if closest.distance_squared_to(core) > radius * radius:
 			continue
 		if land.clear_line(a, closest) and land.clear_line(closest, core):
@@ -209,6 +215,8 @@ func shatter_on_path(a: Vector3, b: Vector3, kit, padding := 0.):
 
 
 func break_vein(v, kit):
+	if not veins.has(v):
+		return
 	# Bank partial bonus ore until it makes a whole, collectible shard.
 	ore_remainder = snappedf(ore_remainder + v.yield_ore * kit.effect(kit.BONUS), .000001)
 	var amount = v.yield_ore + floori(ore_remainder)
@@ -216,6 +224,10 @@ func break_vein(v, kit):
 	var at = v.p + Vector3.UP * 1.35
 	veins.erase(v)
 	v.mesh.hide()
+	v.mesh.position = v.p
+	v.progress = 0.
+	v.remaining = MESA_RESPAWN if v.mesa else VEIN_RESPAWN
+	depleted.append(v)
 	fx.flash(at, AMBER, 4.)
 	fx.pulse(at, AMBER, 4.)
 	fx.burst(at, AMBER, 48, 6.)
@@ -226,6 +238,26 @@ func break_vein(v, kit):
 	for i in amount:
 		var dir = Vector3.RIGHT.rotated(Vector3.UP, TAU * i / float(amount))
 		shards.append([at, dir * 5. + Vector3.UP * rng.randf_range(2., 5.), .0])
+
+
+func respawn_veins(dt: float):
+	for i in range(depleted.size() - 1, -1, -1):
+		var v = depleted[i]
+		v.remaining -= dt
+		if v.remaining > .000001:
+			continue
+		depleted.remove_at(i)
+		v.yield_ore = rng.randi_range(MIN_ORE, MAX_ORE)
+		v.mesh.show()
+		veins.append(v)
+		fx.pulse(v.p + Vector3.UP, AMBER, MINE_RANGE)
+
+
+func next_respawn() -> float:
+	var soonest := INF
+	for v in depleted:
+		soonest = minf(soonest, v.remaining)
+	return soonest
 
 
 func update_shards(dt, p):
@@ -252,10 +284,15 @@ func update_shards(dt, p):
 func tick(dt, hero, kit, t, previous: Vector3):
 	var p = hero.position
 	var suit = p + Vector3.UP * 1.22
+	respawn_veins(dt)
 	update_shards(dt, suit)
 	harvest(suit, 1.75)
-	if hero.grounded and hero.slide > 0. and hero.horizontal_speed() >= SHATTER_SPEED:
-		shatter_on_path(previous + Vector3.UP * 1.22, suit, kit, .55)
+	# A hard landing zeroes vertical velocity. Include the distance just covered.
+	if (hero.velocity.length_squared() >= SHATTER_SPEED ** 2
+			or (dt > 0. and previous.distance_squared_to(p) >= (SHATTER_SPEED * dt) ** 2)):
+		# Sweep near the boots so skimming the top of a crystal still counts.
+		var boots := Vector3.UP * .5
+		shatter_on_path(previous + boots, p + boots, kit, .75)
 	if not found and pad.distance_to(p) < SCANNER + 5.:
 		found = true
 		discovered.emit()

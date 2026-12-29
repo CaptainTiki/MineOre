@@ -10,10 +10,7 @@ static func thrust(boosters: float) -> float:
 	return 11.5 * sqrt(1. + boosters)
 
 
-static func jet_count(boosters: float) -> int:
-	return 1 + floori(boosters)
-
-
+const JUMP_BUFFER = .10
 const WALK = 8.6
 const RUN = 13.6
 const SLIDE_SPEED = 23.
@@ -28,6 +25,7 @@ var slide = 0.
 var cooldown = 0.
 var jets = 0
 var coyote = 0.
+var jump_buffer := 0.
 var step = 0.
 var muzzle_tilt = 0.
 var slots = {}
@@ -85,6 +83,7 @@ func place(p: Vector3):
 	body.position = Vector3.ZERO
 	grounded = true
 	coyote = .11
+	jump_buffer = 0.
 	jets = 0
 	slide = 0.
 	cooldown = 0.
@@ -196,14 +195,15 @@ func _ground_move(
 
 
 func move(
-	dt: float, terrain, move_dir: Vector3, sprint: bool, leap: bool, crouch: bool, boosters: float, fx
+	dt: float, terrain, move_dir: Vector3, sprint: bool, leap: bool, crouch: bool,
+	boosters: float, fx, jet_capacity := 1
 ):
 	cooldown -= dt
 	slide = maxf(0., slide - dt)
 	muzzle_tilt = maxf(muzzle_tilt - dt, 0.)
 	if grounded:
 		coyote = .12
-		jets = jet_count(boosters)
+		jets = jet_capacity
 	else:
 		coyote -= dt
 	if move_dir.length_squared() > .01:
@@ -215,7 +215,11 @@ func move(
 		cooldown = 1.08
 		var direction := move_dir.normalized() if move_dir.length() > .05 else -basis.z
 		v = direction * maxf(v.length(), SLIDE_SPEED * (1. + boosters))
-	if leap and (coyote > 0. or jets > 0):
+	# A valid jump fires immediately. Keep an unspent press through a close landing.
+	if leap:
+		jump_buffer = JUMP_BUFFER
+	if jump_buffer > 0. and (coyote > 0. or jets > 0):
+		jump_buffer = 0.
 		if coyote <= 0.:
 			jets -= 1
 		# Launch before drag. The normal jump assist must never overwrite slide momentum.
@@ -233,7 +237,17 @@ func move(
 	velocity.x = v.x
 	velocity.z = v.z
 	velocity.y = maxf(-36., velocity.y - dt * GRAVITY)
+	var origin := position
+	var fall_speed: float = velocity.y
 	_traverse(dt, terrain)
+	# Keep a press that reached the ground in time. If the 100 ms deadline
+	# fell inside the landing frame, check the floor at that instant.
+	if not grounded:
+		jump_buffer = maxf(0., jump_buffer - dt)
+	elif jump_buffer > 0. and jump_buffer < dt:
+		var at := origin.lerp(position, jump_buffer / dt)
+		if origin.y + fall_speed * jump_buffer > terrain.floor_at(at.x, at.z) + .00001:
+			jump_buffer = 0.
 	var sp = horizontal_speed()
 	var active = clampf(sp / 9., 0., 1.)
 	step += dt * maxf(6., sp * 1.27)

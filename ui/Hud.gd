@@ -173,9 +173,10 @@ func world_mark(at, name_text, c, offset = 0.):
 	if game.cam.is_position_behind(at) or not game.land.clear_line(game.cam.position, at):
 		return
 	var p = screen(at)
-	if p.x < 66 or p.x > w - 68 or p.y < 88 or p.y > h - 150:
-		return
 	var sw = name_text.length() * 9 + 16
+	var margin = maxf(68., sw * .5 + 4.)
+	if p.x < margin or p.x > w - margin or p.y < 88 or p.y > h - 150:
+		return
 	backing(p.x - sw * .5, p.y - 20 + offset, sw, 27)
 	word(name_text, p.x, p.y + offset, 15, c, TYPE, 1)
 
@@ -223,10 +224,13 @@ func flight():
 	for v in g.field.veins:
 		var r = g.hero.position.distance_to(v.p)
 		if r < 27. and v != g.field.active:
-			var label = "ORE  %dm" % ceili(r)
+			var label = ("MESA ORE" if v.mesa else "ORE") + "  %dm" % ceili(r)
 			if v.progress > 0.:
 				label += "  %d%%" % clampi(roundi(v.progress * 100.), 1, 99)
 			world_mark(v.p + Vector3.UP * (v.height + .6), label, GOLD)
+	for v in g.field.depleted:
+		if g.hero.position.distance_to(v.p) < 27.:
+			world_mark(v.p + Vector3.UP * 1.6, "REGROWS  " + timer(v.remaining), PAPER)
 	for v in g.field.plants:
 		if g.hero.position.distance_to(v.p) < 16.:
 			world_mark(v.p + Vector3.UP * (v.height + .4), k.tree_label(), ICE)
@@ -253,13 +257,12 @@ func flight():
 	backing(26, 134, 271, 78)
 	glyph(0, Vector2(53, 162), 11, GOLD)
 	word("%d ORE" % g.ore, 74, 173, 32, GOLD, TITLE)
-	if g.field.veins.is_empty() and g.field.shards.is_empty():
-		word("ALL MINED", 277, 170, 16, GOLD, TYPE, 2)
-		bar(46, 189, 230, 7, 1., GOLD)
+	if g.field.veins.is_empty() and not g.field.depleted.is_empty():
+		word("ORE " + timer(g.field.next_respawn()), 277, 170, 16, GOLD, TYPE, 2)
 	else:
 		var credit = String.num(g.progress, 2).trim_suffix(".0")
 		word("%s / %d" % [credit, k.BONUS_COST], 277, 170, 16, SUB, TYPE, 2)
-		bar(46, 189, 230, 7, g.progress / k.BONUS_COST, GOLD)
+	bar(46, 189, 230, 7, g.progress / k.BONUS_COST, GOLD)
 	if g.dev:
 		word("TEST RANGE", 45, 240, 17, GOLD, TYPE)
 	if not tall:
@@ -289,7 +292,7 @@ func flight():
 		backing(w * .5 - 150, mining_y, 300, 62)
 		mid("MINING   /   %d%%" % mini(99, roundi(100 * progress)), mining_y + 25, 17, GOLD, TYPE)
 		bar(w * .5 - 128, mining_y + 39, 256, 7, progress, GOLD)
-	elif g.field.near_pad(g.hero.position) and not guarding:
+	elif g.field.near_pad(g.hero.position) and not guarding and not g.warden_reward_pending:
 		backing(w * .5 - 208, h * .63, 416, 56)
 		var prompt = "[E]   START EXTRACTION" if g.ore else "EMPTY PACK    /    FIND ORE"
 		if g.swarm.warden != null:
@@ -301,6 +304,8 @@ func flight():
 	var y = h - 101.
 	backing(26, y, 271, 74)
 	word("+  %d / %d HP" % [ceili(g.hp), ceili(k.maximum())], 45, y + 33, 22)
+	var jets = k.jet_count() if g.hero.grounded else g.hero.jets
+	word("JET %d/%d" % [jets, k.jet_count()], 278, y + 32, 15, BLUE, TYPE, 2)
 	bar(45, y + 48, 231, 9, g.hp / k.maximum(), ICE if g.hp > k.maximum() * .24 else RED)
 	backing(w - 298, y, 272, 74)
 	var active = g.guns.power_time
@@ -308,7 +313,7 @@ func flight():
 	var text = (
 		"OVERDRIVE"
 		if wait <= 0.
-		else ("ACTIVE   %.1fs" % active if active > 0. else "CHARGE   %ds" % ceili(wait))
+		else ("%.1fx   %.1fs" % [k.OVERDRIVE, active] if active > 0. else "CHARGE   %ds" % ceili(wait))
 	)
 	word(text, w - 277, y + 34, 24, GOLD, TITLE)
 	word("Q", w - 49, y + 33, 17, SUB, TYPE, 2)
@@ -488,9 +493,13 @@ func terminal():
 			var q = Vector2(w * .5, yy + 219) + d * (175 + age * (100. + absf(sin(i * 3.2)) * 370.))
 			q.y += age * age * 135.
 			draw_line(q, q + d * 21., tint, 5.)
-	mid("MINEORE     /     PRODUCTIVITY BONUS   %02d" % g.bundles, yy, 17, GOLD, TYPE)
+	var caption = "FREIGHT WARDEN    /    BONUS DROP"
+	if not item.warden:
+		caption = "MINEORE     /     PRODUCTIVITY BONUS   %02d" % g.bundles
+	mid(caption, yy, 17, GOLD, TYPE)
 	mid(
-		("JACKPOT!" if jackpot else k.TIER[item.tier]) if done else "PROCESSING", yy + 85, 86, tint, TITLE
+		("JACKPOT!" if jackpot and not item.warden else k.TIER[item.tier]) if done else "PROCESSING",
+		yy + 85, 86, tint, TITLE
 	)
 	box(x, yy + 122, span, 189, Color("202a44"))
 	box(x, yy + 122, span, 5, tint)
@@ -533,7 +542,8 @@ func terminal():
 		mid(k.item_text(list[0]), y + 89, 19, PAPER)
 		y += 139
 	if age >= .27:
-		button("spin", w * .5 - 188, y, 376, 56, "Back to work", "SPACE", true)
+		var label = "Claim Warden loot" if item.warden else "Back to work"
+		button("spin", w * .5 - 188, y, 376, 56, label, "SPACE", true)
 		mid("ORE RETAINED     /     %d IN PACK" % g.ore, y + 89, 16, SUB, TYPE)
 
 
@@ -547,7 +557,7 @@ func pause_page():
 		["WASD  /  MOUSE", "Move and look. Guns fire automatically."],
 		["SHIFT  /  CTRL", "Sprint or slide. Jump to carry speed."],
 		["SPACE  /  SPACE", "Jump and jet jump"],
-		["LMB  /  Q", "Overdrive"],
+		["LMB  /  Q", "Overdrive grants %.1fx fire rate and reach" % g.kit.OVERDRIVE],
 		["E", "Call the Warden, then launch at the rocket"],
 		["F1  /  F2  /  F11", "HUD, portrait and fullscreen"],
 		["M  /  H", "Sound and screen shake"],
@@ -563,13 +573,15 @@ func pause_page():
 	else:
 		rows.append_array(
 			[
-				["GOLD DIAMOND", "Drill, slide or land a direct hit for 5–10 ore."],
+				["GOLD DIAMOND", "Drill, shoot, blast or hit ore at %d+ m/s." % g.field.SHATTER_SPEED],
+				["ORE REGROWTH", "5–10 ore every %ds on mesas, %ds below." % [
+					g.field.MESA_RESPAWN, g.field.VEIN_RESPAWN]],
 				["CYAN CROSS", "Break a tree for %s." % g.kit.tree_label()]
 			]
 		)
 	for i in rows.size():
-		word(rows[i][0], x, y + 133 + i * 39, 16, BLUE, TYPE)
-		word(rows[i][1], x + 211, y + 133 + i * 39, 18, PAPER)
+		word(rows[i][0], x, y + 133 + i * 35, 16, BLUE, TYPE)
+		word(rows[i][1], x + 211, y + 133 + i * 35, 18, PAPER)
 	button("resume", x, y + 518, 624, 54, "Resume", "ESC", true)
 	button("stats", x, y + 582, 303, 54, "Shift report", "TAB")
 	button("home", x + 318, y + 582, 306, 54, "Abandon run")
@@ -580,12 +592,9 @@ func deposit():
 	var y = h * .5 - 180
 	header("OUTBOUND FREIGHT   /   %d ORE IN PACK" % game.ore, "EXTRACT?", y)
 	mid("Defeat the Freight Warden, then return here to launch.", y + 139, 22)
-	var all_mined = game.field.veins.is_empty()
-	var remaining = game.kit.ore_to_bonus(game.progress)
-	mid("All veins mined." if all_mined else "%d more ore to your next bonus." % remaining,
-			y + 179, 18, GOLD, TYPE)
+	mid("Guaranteed epic or legendary drop", y + 179, 18, GOLD, TYPE)
 	button("ship", w * .5 - 229, y + 226, 458, 61, "Challenge the Warden", "E", true)
-	button("stay", w * .5 - 229, y + 298, 458, 57, "Stay on site" if all_mined else "Keep mining", "ESC")
+	button("stay", w * .5 - 229, y + 298, 458, 57, "Keep mining", "ESC")
 
 
 func summary():

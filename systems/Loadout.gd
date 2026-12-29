@@ -42,7 +42,7 @@ const DESC = [
 	"Sweeps an arc at the closest bug.",
 	"Spins two saws on cutting beams.",
 	"Extends range and blast radius.",
-	"Run faster and jump higher.",
+	"Every two ranks add an air jump.",
 	"Speeds up every weapon.",
 	"Raises your maximum HP.",
 	"Regenerates health every second.",
@@ -81,11 +81,15 @@ const BASE_CRIT_POWER = 1.85
 const BASE_TREE_OXYGEN = 2.
 const BASE_DRILL_TIME = 1.
 const BONUS_COST = 10
-const OVERDRIVE = .05
+const OVERDRIVE = 1.6
+const JET_BOOTS = 9
+const JET_INTERVAL = 2
+const WARDEN_LEGENDARY_CHANCE = .25
+const BLAST_WEAPONS = [1, 3, 4]  # Sun lance is energy but also detonates on impact.
 const GEAR_KEYS = ["field", "boots", "speed", "armor", "regen", "pickup"]
 # Fractions of the unmodified stat. Rarity scales only the new increment.
 const STEP = {
-	"damage": .03,
+	"damage": .20,
 	"speed": .025,
 	"range": .03,
 	"crit": .04,
@@ -134,11 +138,13 @@ enum {
 	EYE,
 	NOVA,
 	FRACTURE,
-	BIOFILTER
+	BIOFILTER,
+	RELAY,
+	SPLITTER
 }
 # Name, effect text, rarity, gain per stack. The HUD uses the same value as gameplay.
 const ITEMS = [
-	["Company ammo", "All weapon damage", 0, .02],
+	["Company ammo", "All weapon damage", 0, .15],
 	["Steel toes", "Move speed and jump", 0, .015],
 	["Diamond drill", "Mining speed", 0, .03],
 	["Padding", "Maximum HP", 0, .02],
@@ -147,20 +153,21 @@ const ITEMS = [
 	["Bearing grease", "Melee damage", 1, .03],
 	["Blast permit", "Explosive radius", 1, .025],
 	["Double shift", "Ore yield, fractions carry over", 1, .04],
-	["Productivity", "Damage per new kill", 2, .00001],
-	["Fission", "Chance to explode on kill", 2, .02],
-	["Blood battery", "Base HP per blast kill", 2, .0005],
-	["Echo chamber", "Base blast damage as an echo", 3, .04],
-	["Spare magazine", "Ballistic projectile count", 3, .04],
-	["Turbocharger", "All weapon fire rates", 2, .03],
-	["Employee rate", "Bonus progress per ore", 2, .04],
-	["Siphon", "Base HP per kill", 3, .0002],
+	["Productivity", "Damage per new kill", 1, .00001],
+	["Fission", "Chance on kill to blast for the target's max HP", 2, .25],
+	["Blood battery", "Base HP per blast kill", 1, .0005],
+	["Echo chamber", "Repeat blast damage after 0.35s", 3, 1.],
+	["Spare magazine", "Ballistic shot per volley", 3, 1],
+	["Turbocharger", "All weapon fire rates", 1, .03],
+	["Employee rate", "Bonus progress per ore", 1, .04],
+	["Siphon", "Base HP per kill", 3, .005],
 	["Eagle eye", "Base critical chance", 1, .04],
-	["Supernova", "of enemy max HP as a blast every 12 kills", 4, .05],
-	["Severance", "Critical damage", 4, .05],
-	["Biofilter", "O2 per tree", 2, .03]
+	["Supernova", "of target max HP in a blast every 12 kills", 4, 2.],
+	["Severance", "Critical damage", 4, .75],
+	["Biofilter", "O2 per tree", 1, .03],
+	["Arc relay", "Chain targets every fourth weapon hit", 2, 2],
+	["Splitter", "Seeking shards on weapon kills", 2, 2]
 ]
-const TYPES = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 17], [9, 10, 11, 14, 15, BIOFILTER], [12, 13, 16], [18, 19]]
 var weapons = {0: 1}
 var mods = {}
 var bonus = {}
@@ -196,6 +203,8 @@ static func percent(fraction: float) -> String:
 
 
 func item_text(id):
+	if id in [DUPLEX, RELAY, SPLITTER]:
+		return "+%d  %s" % [ITEMS[id][3], ITEMS[id][1]]
 	return percent(ITEMS[id][3]) + "  " + ITEMS[id][1]
 
 
@@ -212,7 +221,11 @@ func maximum():
 
 
 func boots():
-	return value(9) + effect(BOOTS)
+	return value(JET_BOOTS) + effect(BOOTS)
+
+
+func jet_count() -> int:
+	return 1 + floori(float(rank(JET_BOOTS)) / JET_INTERVAL)
 
 
 func regen():
@@ -241,12 +254,12 @@ func critical_power(id):
 
 
 func reach(id, boosted = false):
-	var mul = 1. + value(8) + stat(id, "range") + (OVERDRIVE if boosted else 0.)
+	var mul = 1. + value(8) + stat(id, "range")
 	if has(id, BALLISTIC):
 		mul += effect(SHAFT)
 	if id == 4:
 		mul += stat(id, "size") + effect(BLAST)
-	return REACH[id] * mul
+	return REACH[id] * mul * (OVERDRIVE if boosted else 1.)
 
 
 func size(id):
@@ -257,7 +270,7 @@ func size(id):
 func speed(id, boosted = false):
 	var energy = effect(CELLS) if has(id, ENERGY) else 0.
 	var gain = stat(id, "speed") + value(10) + effect(TURBINE) + energy
-	return 1. + gain + (OVERDRIVE if boosted else 0.)
+	return (1. + gain) * (OVERDRIVE if boosted else 1.)
 
 
 func rate(id, boosted = false):
@@ -266,7 +279,7 @@ func rate(id, boosted = false):
 
 func count(id):
 	var extra = effect(DUPLEX) if has(id, BALLISTIC) else 0.
-	return COUNT[id] * (1. + stat(id, "count") + extra)
+	return COUNT[id] * (1. + stat(id, "count")) + extra
 
 
 func bonus_progress(ore):
@@ -348,6 +361,10 @@ func text(card_data):
 	var k = card_data.key
 	if k == "":
 		return "New weapon"
+	if card_data.id == JET_BOOTS:
+		var earns_jet = (rank(JET_BOOTS) + 1) % JET_INTERVAL == 0
+		var hint = "+1 jet" if earns_jet else "Jet at R%d" % (jet_count() * JET_INTERVAL)
+		return percent(card_data.gain) + " move & jump / " + hint
 	var name_text = LABEL[k]
 	if k == "count":
 		name_text = {2: "Arc targets"}.get(card_data.id, "Projectiles")
@@ -370,6 +387,24 @@ func grant(item):
 	items[item] = stacks(item) + 1
 
 
+func _passive(tier: int):
+	var options = []
+	for id in ITEMS.size():
+		if ITEMS[id][2] != tier:
+			continue
+		# An epic should work with the weapons already equipped.
+		if id == DUPLEX and not weapons.keys().any(func(w): return has(w, BALLISTIC)):
+			continue
+		if id == ECHO and not weapons.keys().any(func(w): return w in BLAST_WEAPONS):
+			continue
+		options.append(id)
+	return pick(options)
+
+
+func warden_drop():
+	return spin(4 if rng.randf() < WARDEN_LEGENDARY_CHANCE else 3)
+
+
 # Each ordered row has an exact match count. The final outcome is drawn once,
 # before animation. Presentation never rerolls it or touches the spawn clock.
 func spin(force_tier := -1):
@@ -390,5 +425,5 @@ func spin(force_tier := -1):
 	var loot = []
 	for i in 5 if tier == 4 else 1:
 		var quality = tier if i == 0 else mini(3, rarity())
-		loot.append(pick(TYPES[quality]))
+		loot.append(_passive(quality))
 	return {"tier": tier, "reels": reels, "loot": loot}

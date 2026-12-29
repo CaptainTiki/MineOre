@@ -67,6 +67,8 @@ func _draw():
 		var val = k.value(id)
 		var unit = ["range & size", "move & jump", "fire rate", "max HP", "base HP/s", "XP radius"][id - 8]
 		var detail = k.percent(val) + " " + unit
+		if id == k.JET_BOOTS:
+			detail += " / %d jet%s" % [k.jet_count(), "s" if k.jet_count() != 1 else ""]
 		icon(id, a, at + 2, 49)
 		word(k.NAMES[id] + "  R" + str(k.rank(id)), a + 56, at + 30, 18, Color(k.COLORS[id]))
 		word(detail, right, at + 30, 17, PAPER, TYPE, 2)
@@ -88,7 +90,11 @@ func _draw():
 	)
 	var row = sy + 267
 	box(x, row - 19, span, 1, LINE)
-	word("PASSIVES    /    %d BONUSES" % g.bundles, x, row + 9, 16, SUB, TYPE)
+	word("PASSIVES    /    %d ORE BONUSES" % g.bundles, x, row + 9, 16, SUB, TYPE)
+	var supply = "%d VEINS" % g.field.veins.size()
+	if not g.field.depleted.is_empty():
+		supply += "  /  NEXT " + timer(g.field.next_respawn())
+	word(supply, x + 642, row + 9, 16, GOLD, TYPE, 2)
 	if k.items.is_empty():
 		word(
 			"Mine %d more ore to earn a passive." % k.ore_to_bonus(g.progress),
@@ -102,21 +108,22 @@ func _draw():
 		var v = k.ITEMS[id]
 		var col = idx % 3
 		var px = x + col * (650. / 3.)
-		var py = row + 49 + int(idx / 3) * 30
+		var py = row + 49 + int(idx / 3) * 26
 		word(v[0], px, py, 16, Color(k.TINT[v[2]]))
 		word("x%d" % k.items[id], px + 198, py, 15, PAPER, TYPE, 2)
 		idx += 1
-	var dy = row + 264 if tall else row
+	var dy = row + 246 if tall else row
 	word("DAMAGE DEALT", a, dy + 9, 16, SUB, TYPE)
 	word("%d TOTAL" % roundi(st.total), right, dy + 9, 16, GOLD, TYPE, 2)
 	var list = st.ranking()
+	var foot = top + (1085 if tall else 676)
+	var spacing = minf(32., (foot - dy - 66.) / maxi(1, list.size() - 1))
 	for i in list.size():
 		var id = list[i]
 		var name_text = k.NAMES[id] if id < 8 else g.guns.PROC[id - 8]
-		var py = dy + 49 + i * 32
+		var py = dy + 43 + i * spacing
 		word(name_text, a, py, 18, PAPER)
 		word("%d    %5.1f%%" % [roundi(st.damage[id]), st.share(id) * 100], right, py, 17, BLUE, TYPE, 2)
-	var foot = top + (1085 if tall else 676)
 	word(
 		"AVG DPS  %d    /    CRITS  %d" % [roundi(st.total / maxf(.001, g.elapsed)), st.total_crits],
 		x,

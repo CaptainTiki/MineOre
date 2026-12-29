@@ -149,6 +149,35 @@ func check_momentum():
 	check(game.cam.fov == base_fov + 11., "Speed FOV is bounded")
 
 
+func check_jumps():
+	game.start(false, 1437)
+	game.deploy()
+	var hero = game.hero
+	var k = game.kit
+	for i in 6:
+		k.grant(k.BOOTS)
+		var card = k.card(k.JET_BOOTS)
+		check(k.text(card).contains("+1 jet") == (i % 2 == 1), "Draft shows the next air jump")
+		k.take(card)
+		check(k.jet_count() == 1 + floori((i + 1) / 2.), "Every second Jet boots rank gives one jet")
+	for fps in [30, 50, 60, 120]:
+		var dt = 1. / fps
+		for height in [.28, .69, 1.25]:
+			hero.place(game.field.START + Vector3.UP * height)
+			hero.grounded = false
+			hero.coyote = 0.
+			hero.velocity = Vector3.DOWN * 6.
+			for i in ceili(.22 * fps):
+				hero.move(dt, game.land, Vector3.ZERO, false, i == 0, false, 0., game.fx, k.jet_count())
+			if height < 1.:
+				check(hero.velocity.y > 0. and not hero.grounded, "Jump just before touchdown")
+				check(hero.jets == 4 and hero.jump_buffer == 0., "Buffered jump spends no jets")
+				hero.move(dt, game.land, Vector3.ZERO, false, true, false, 0., game.fx, k.jet_count())
+				check(hero.jets == 3, "An available jet fires immediately")
+			else:
+				check(hero.grounded and hero.jump_buffer == 0., "Expired press cannot jump on landing")
+
+
 func check_opening():
 	for id in 8:
 		seed(4268)
@@ -280,7 +309,26 @@ func check_extraction():
 	game.guns.hit(boss, 1000., 8)
 	check(not swarm.guarding() and game.hitstop == game.HEAVY_STOP, "Defeat releases launch lock")
 	game.start_shipping()
-	check(game.state == game.LAUNCH and game.delivered == 6 and game.won, "Launch banks cargo once")
+	check(not game.won and game.warden_reward_pending, "Launch cannot skip the Warden drop")
+	game.credit(10)  # A vein also paid out on the lethal frame.
+	game._process(.06)
+	check(game.state == game.ROLL and game.reward.warden, "Warden awards its own roll")
+	check(game.reward.tier >= 3 and game.kit.ITEMS[game.reward.loot[0]][2] >= 3, "Epic or better")
+	check(game.progress == 16 and game.bundles == 0, "Warden does not consume the ore bonus")
+	game.time = 3.
+	game.roll_tick()
+	var granted = game.kit.items.duplicate()
+	game.roll_tick()
+	check(not granted.is_empty() and game.kit.items == granted, "Warden loot granted once")
+	game.accept()
+	game.resolve_rewards()
+	check(game.state == game.ROLL and not game.reward.warden, "Queued ore bonus still rolls")
+	check(game.progress == 6 and game.bundles == 1, "Keep leftover ore progress")
+	game.time = 3.
+	game.roll_tick()
+	game.accept()
+	game.start_shipping()
+	check(game.state == game.LAUNCH and game.delivered == 16 and game.won, "Launch banks cargo once")
 	game.start(false, 1437)
 	check(swarm.warden == null and swarm.next_rush == 30. and game.hitstop == 0., "Fresh encounter on restart")
 
@@ -364,10 +412,21 @@ func check_moving_harvest():
 	hero.velocity = Vector3.RIGHT * (field.SHATTER_SPEED - 1.)
 	drill_frames(1)
 	check(field.active == target, "Slow contact only drills")
-	hero.velocity = Vector3.RIGHT * hero.SLIDE_SPEED
+	hero.slide = 0.
+	hero.position = target.p + Vector3.UP * 2.
+	hero.velocity = Vector3.RIGHT * field.SHATTER_SPEED
 	hero.grounded = false
 	drill_frames(1)
-	check(target.mesh.visible, "Air dash cannot shatter ore")
+	check(not target.mesh.visible, "Airborne impact at exactly 18 m/s shatters ore")
+	target = field.veins[0]
+	hero.place(target.p)
+	hero.velocity = Vector3.RIGHT * field.SHATTER_SPEED
+	drill_frames(1)
+	check(not target.mesh.visible, "Fast movement needs no active slide")
+	target = field.veins[0]
+	hero.place(target.p)
+	field.tick(DT, hero, game.kit, 0., target.p + Vector3.UP * .4)
+	check(not target.mesh.visible, "A fast landing still counts after vertical speed is reset")
 
 
 func check_shots():
@@ -382,8 +441,12 @@ func check_shots():
 	game.guns.shot_path.emit(behind_ridge, core)
 	game.guns.shot_path.emit(core + Vector3.RIGHT * 6., core + Vector3.RIGHT * 2.)
 	game.swarm.clear()
-	game.guns.explode(target.p + Vector3.UP, 5., 1., Color.WHITE, 1)
-	check(target.mesh.visible, "Blocked shots, misses and splash leave the vein intact")
+	game.guns.explode(behind_ridge, 100., 1., Color.WHITE, 1)
+	game.guns.explode(core + Vector3.RIGHT * 6., 3., 1., Color.WHITE, 1)
+	game.guns.hit_ground.emit(core, 3.)
+	check(target.mesh.visible, "Terrain, short shots and non-explosive ground hits respect the vein")
+	# Collect any other deposits in the wide blast before counting this one.
+	field.update_shards(1.2, game.hero.position)
 	game.hero.place(game.land.ground(target.p + Vector3.BACK * 4.))
 	drill_frames(1)
 	check(field.active == target, "Drilling before the first shot")
@@ -392,6 +455,41 @@ func check_shots():
 	game.guns.fire(0)
 	check(bug.hp <= 0. and not target.mesh.visible, "Shots cross the ore and still hit the bug")
 	check(field.shards.size() == target.yield_ore and field.active == null, "No double payout")
+	var second = field.veins[0]
+	var center = second.p + Vector3.UP * 1.5 + Vector3.RIGHT * 3.
+	for i in 2:
+		game.guns.explode(center, 4., 1., Color.WHITE, 1)
+	check(not second.mesh.visible and field.shards.size() == target.yield_ore + second.yield_ore,
+		"Explosion shatters a nearby vein once")
+
+
+func check_respawns():
+	game.start(false, 1437)
+	game.deploy()
+	var field = game.field
+	var low = field.veins[0]
+	var mesa = field.veins.filter(func(v): return v.mesa)[0]
+	var reward = low.yield_ore + mesa.yield_ore
+	for v in [low, mesa]:
+		v.progress = .65
+		field.break_vein(v, game.kit)
+		field.break_vein(v, game.kit)
+	field.update_shards(1.2, game.hero.position)
+	check(game.ore == reward and field.depleted.size() == 2, "Each site pays once")
+	field.respawn_veins(74.9)
+	check(not mesa.mesh.visible and is_equal_approx(field.next_respawn(), .1), "Wait for regrowth")
+	field.respawn_veins(.1)
+	check(mesa.mesh.visible and not low.mesh.visible and mesa.progress == 0., "Mesa returns first")
+	check(is_equal_approx(field.next_respawn(), 45.), "Low site still on cooldown")
+	field.respawn_veins(45.)
+	check(field.veins.size() == 10 and field.depleted.is_empty(), "All ten sites reusable")
+	check(game.ore == reward and low.mesh.visible and low.yield_ore in range(5, 11), "Fresh ore roll")
+	reward += mesa.yield_ore
+	field.break_vein(mesa, game.kit)
+	field.update_shards(1.2, game.hero.position)
+	check(game.ore == reward, "Return trip pays the new yield")
+	game.start(false, 1437)
+	check(field.depleted.is_empty() and field.veins.size() == 10, "Reset all sites on restart")
 
 
 func check_mining_bonuses():
@@ -431,10 +529,12 @@ func check_stacks():
 		for item in [k.AMMO, k.LUBE, k.TURBINE, k.CELLS, k.FRACTURE, k.BIOFILTER, k.DUPLEX, k.DRILL]:
 			k.grant(item)
 	check(is_equal_approx(k.drill_time(), 1. / 1.09), "Drill speed stacks from the new base time")
-	check(is_equal_approx(k.damage(6), k.DMG[6] * 1.24), "Weapon, global and melee damage add")
+	check(is_equal_approx(k.damage(6), k.DMG[6] * 2.14), "Weapon, global and melee damage add")
 	check(is_equal_approx(k.speed(6), 1.24), "Weapon, global and energy rate add")
-	check(is_equal_approx(k.critical_power(6), k.BASE_CRIT_POWER * 1.15), "Linear crit damage")
-	check(is_equal_approx(k.count(0), 1.12), "Partial extra projectile chance")
+	check(is_equal_approx(k.critical_power(6), k.BASE_CRIT_POWER * 3.25), "Linear crit damage")
+	check(k.count(0) == 4 and k.count(6) == 1, "One extra shot per ballistic stack")
+	check(is_equal_approx(k.rate(6, true), k.rate(6) * 1.6), "Overdrive multiplies upgraded rate")
+	check(is_equal_approx(k.reach(6, true), k.reach(6) * 1.6), "Overdrive multiplies reach")
 	check(k.tree_label() == "+2.18s O2", "Three filters add 9%")
 	check(k.item_text(k.PROFIT).begins_with("+0.001%"), "Show small gains")
 	k.take(k.card(11))
@@ -447,6 +547,80 @@ func check_stacks():
 		check(is_equal_approx(game.hero.stride(sprint, k.boots()), base * 1.035), "Movement scales")
 
 
+func check_overdrive():
+	game.starter = 0
+	game.start(false, 1437)
+	game.deploy()
+	game.swarm.clear()
+	var target = game.swarm.add(game.hero.position + Vector3.RIGHT * 14., 0, game.land)
+	var guns = game.guns
+	guns.tick(DT)
+	check(target.hp == target.peak, "Needler cannot reach before boost")
+	guns.cd[0] = .15
+	guns.boost()
+	for i in 6:
+		guns.tick(DT)
+	check(target.hp < target.peak, "Overdrive extends reach and accelerates an existing cooldown")
+	guns.power_time = .01
+	guns.cd[0] = .2
+	guns.tick(.05)
+	check(is_equal_approx(guns.cd[0], .144), "Only the boosted portion of a frame gets extra rate")
+
+
+func check_item_drops():
+	var rares = {}
+	for starter in 8:
+		var k = game.Kit.new(starter, 3507 + starter)
+		var tiers = {}
+		for i in 100:
+			rares[k.spin(2).loot[0]] = true
+			var drop = k.warden_drop()
+			var id = drop.loot[0]
+			tiers[drop.tier] = true
+			check(drop.tier >= 3 and k.ITEMS[id][2] == drop.tier, "Guaranteed Warden rarity")
+			check(id != k.DUPLEX or k.has(starter, k.BALLISTIC), "Spare magazine fits loadout")
+			check(id != k.ECHO or starter in k.BLAST_WEAPONS, "Echo fits loadout")
+		check(tiers.has(3) and tiers.has(4), "Epic and legendary Warden drops")
+	var kit = game.kit
+	check(rares.size() == 3 and rares.has_all([kit.RELAY, kit.SPLITTER, kit.FISSION]),
+		"Every rare changes how the weapon hits groups")
+
+
+func check_rare_effects():
+	game.starter = 0
+	for item in [game.kit.RELAY, game.kit.SPLITTER, game.kit.FISSION, game.kit.NOVA]:
+		game.start(false, 1437)
+		game.deploy()
+		game.swarm.clear()
+		var k = game.kit
+		var guns = game.guns
+		var p = game.hero.position + Vector3.FORWARD * 4.
+		var source = game.swarm.add(p, 0, game.land)
+		for i in 4:
+			game.swarm.add(p + Vector3.RIGHT * (i + 1), 0, game.land)
+		k.grant(item)
+		if item == k.RELAY:
+			for i in 3:
+				guns.hit(source, 1., 0)
+			check(game.stats.hits[guns.RELAY] == 0, "Arc relay waits for hit four")
+			guns.hit(source, 1., 0)
+			check(game.stats.hits[guns.RELAY] == 2, "Arc relay chains twice")
+		elif item == k.SPLITTER:
+			guns.hit(source, 64., 0)
+			check(game.stats.kills[guns.SPLITTER] == 2 and game.kills == 3, "Two nonrecursive shards")
+		else:
+			if item == k.NOVA:
+				k.scored = 11
+			else:
+				for i in 3:
+					k.grant(k.FISSION)
+			guns.hit(source, 64., 0)
+			guns.cd[0] = 1.
+			guns.tick(.2)
+			var id = guns.NOVA if item == k.NOVA else guns.FISSION
+			check(game.stats.kills[id] == 4 and guns.delayed.is_empty(), "Blast clears the group once")
+
+
 func run():
 	game = load("res://scenes/Game.tscn").instantiate()
 	root.add_child(game)
@@ -455,6 +629,7 @@ func run():
 	check_layouts()
 	check_terrain()
 	check_momentum()
+	check_jumps()
 	check_opening()
 	check_waves()
 	check_impacts()
@@ -462,8 +637,12 @@ func run():
 	check_harvest()
 	check_moving_harvest()
 	check_shots()
+	check_respawns()
 	check_mining_bonuses()
 	check_stacks()
+	check_overdrive()
+	check_item_drops()
+	check_rare_effects()
 	game.free()
 	print("Balance checks finished with %d failures." % failures)
 	quit(int(failures > 0))

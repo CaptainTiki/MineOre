@@ -1,8 +1,8 @@
 extends RefCounted
 
-# One ledger per run. IDs match Loadout, including the three triggered damage sources.
+# One ledger per run. Weapon IDs are followed by the triggered damage sources in Arsenal.
 # No draws from the combat RNG and no dependence on damage labels or HUD visibility.
-const SOURCES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+const SOURCES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 var damage := PackedFloat64Array()
 var hits := PackedInt64Array()
 var criticals := PackedInt64Array()
