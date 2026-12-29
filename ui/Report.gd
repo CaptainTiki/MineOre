@@ -50,7 +50,7 @@ func _draw():
 			String.num(k.damage(id), 1),
 			String.num(k.rate(id, over), 2),
 			String.num(k.reach(id, over), 1) + "m",
-			"%.1f%%" % (100 * k.critical(id))
+			"%.2f%%" % (100 * k.critical(id))
 		]
 		for j in 4:
 			word(values[j], x + 367 + j * 87, at + 40, 17, PAPER, TYPE, 1)
@@ -65,14 +65,8 @@ func _draw():
 			continue
 		var id = k.mods.keys()[i]
 		var val = k.value(id)
-		var detail = [
-			"+%.1f%% range & size" % (val * 100),
-			"+%.2f m/s" % val,
-			"+%.1f%% fire rate" % (val * 100),
-			"+%s HP" % String.num(val, 2),
-			"+%.2f HP/s" % val,
-			"+%s m XP radius" % String.num(val, 2)
-		][id - 8]
+		var unit = ["range & size", "move & jump", "fire rate", "max HP", "base HP/s", "XP radius"][id - 8]
+		var detail = k.percent(val) + " " + unit
 		icon(id, a, at + 2, 49)
 		word(k.NAMES[id] + "  R" + str(k.rank(id)), a + 56, at + 30, 18, Color(k.COLORS[id]))
 		word(detail, right, at + 30, 17, PAPER, TYPE, 2)
@@ -97,7 +91,7 @@ func _draw():
 	word("PASSIVES    /    %d BONUSES" % g.bundles, x, row + 9, 16, SUB, TYPE)
 	if k.items.is_empty():
 		word(
-			"Mine %d more ore to earn a passive." % maxi(0, k.threshold() - g.progress),
+			"Mine %d more ore to earn a passive." % k.ore_to_bonus(g.progress),
 			x,
 			row + 54,
 			19,

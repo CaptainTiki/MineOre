@@ -17,12 +17,14 @@ const VEIN_COUNT = 10
 const TREE_COUNT = 24
 const VEIN_GAP = 52.
 const TREE_GAP = 22.
-const ORE_PER_VEIN = 10
+const MIN_ORE = 5
+const MAX_ORE = 10
 const SCATTER_RADIUS = 132.
 var rng = RandomNumberGenerator.new()
 var veins = []
 var plants = []
 var shards = []
+var ore_remainder = 0.
 var found = false
 var active = null
 var progress = 0.
@@ -49,6 +51,7 @@ func clear():
 	veins.clear()
 	plants.clear()
 	shards.clear()
+	ore_remainder = 0.
 	active = null
 	progress = 0.
 	found = false
@@ -87,6 +90,9 @@ func place(seed_value, terrain, effects, pilot_height: float):
 		var height = pilot_height * rng.randf_range(1.5, 2.)
 		# The roots are buried. Scale from the ground to the top of the crown.
 		make_resource(p, BIO, $Plants, plants, height / BIO.get_aabb().end.y)
+	# Roll once per vein after placement. Leaving and returning cannot reroll it.
+	for vein in veins:
+		vein.yield_ore = rng.randi_range(MIN_ORE, MAX_ORE)
 
 
 func scatter(count: int, gap: float, excluded: Array) -> Array:
@@ -154,7 +160,11 @@ func harvest(p, r):
 		tree_harvested.emit()
 
 
-func break_vein(v, amount):
+func break_vein(v, kit):
+	# Bank partial bonus ore until it makes a whole, collectible shard.
+	ore_remainder = snappedf(ore_remainder + v.yield_ore * kit.effect(kit.BONUS), .000001)
+	var amount = v.yield_ore + floori(ore_remainder)
+	ore_remainder -= floori(ore_remainder)
 	var at = v.p + Vector3.UP * 1.35
 	veins.erase(v)
 	v.mesh.hide()
@@ -232,7 +242,7 @@ func tick(dt, hero, kit, t):
 		fx.circle(q, MINT, 1.4 - progress * 1.19)
 		fx.burst(q, AMBER, 2, 2. + 3. * progress)
 		if progress >= 1.:
-			break_vein(active, ORE_PER_VEIN + kit.ore_yield())
+			break_vein(active, kit)
 
 
 func fall(t, hero, cam):

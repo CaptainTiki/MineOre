@@ -74,20 +74,28 @@ const REACH = [11., 18., 12., 24., 6.4, 23., 7.6, 4.3]
 const AREA = [.13, 4.53, 5.55, 5.9, 6.4, .67, 1.21, 1.12]
 const DELAY = [.315, 1.32, .83, 1.13, .83, .49, .57, 1.15]
 const COUNT = [1, 2, 4, 1, 1, 1, 1, 2]
+const BASE_HP = 120.
+const BASE_PICKUP = 12.
+const BASE_CRIT = .095
+const BASE_CRIT_POWER = 1.85
+const BASE_TREE_OXYGEN = 2.
+const BONUS_COST = 10
+const OVERDRIVE = .05
 const GEAR_KEYS = ["field", "boots", "speed", "armor", "regen", "pickup"]
+# Fractions of the unmodified stat. Rarity scales only the new increment.
 const STEP = {
-	"damage": .32,
-	"speed": .18,
-	"range": .17,
-	"crit": .045,
-	"power": .36,
-	"size": .16,
-	"count": 1.,
-	"field": .15,
-	"boots": 1.2,
-	"armor": 35.,
-	"regen": .9,
-	"pickup": 4.
+	"damage": .03,
+	"speed": .025,
+	"range": .03,
+	"crit": .04,
+	"power": .03,
+	"size": .025,
+	"count": .04,
+	"field": .02,
+	"boots": .02,
+	"armor": .03,
+	"regen": .0005,
+	"pickup": .03
 }
 const LABEL = {
 	"damage": "Damage",
@@ -98,9 +106,9 @@ const LABEL = {
 	"size": "Size",
 	"count": "Projectiles",
 	"field": "Range and size",
-	"boots": "Move speed",
+	"boots": "Move speed and jump",
 	"armor": "Max health",
-	"regen": "HP regen",
+	"regen": "Base HP per second",
 	"pickup": "XP radius"
 }
 # Item indices stay separate from equipment and never use a slot.
@@ -127,28 +135,29 @@ enum {
 	FRACTURE,
 	BIOFILTER
 }
+# Name, effect text, rarity, gain per stack. The HUD uses the same value as gameplay.
 const ITEMS = [
-	["Company ammo", "+10% damage to every weapon.", 0],
-	["Steel toes", "+0.8 m/s walk and sprint speed.", 0],
-	["Diamond drill", "+25% mining speed.", 0],
-	["Padding", "+20 maximum HP.", 0],
-	["Long barrel", "+25% ballistic range.", 0],
-	["Capacitor bank", "+20% energy fire rate.", 1],
-	["Bearing grease", "+25% melee damage.", 1],
-	["Blast permit", "+25% explosive radius.", 1],
-	["Double shift", "+2 ore from each new vein.", 1],
-	["Productivity", "+0.02% damage for each new kill.", 2],
-	["Fission", "Kills can trigger chain explosions.", 2],
-	["Blood battery", "Blast kills restore 1.5 HP.", 2],
-	["Echo chamber", "Explosions burst a second time.", 3],
-	["Spare magazine", "+1 shot per ballistic volley.", 3],
-	["Turbocharger", "+25% firing speed for every gun.", 2],
-	["Employee rate", "Earn a bonus for one less ore.", 2],
-	["Siphon", "Every kill restores 0.5 HP.", 3],
-	["Eagle eye", "+15 points of critical chance.", 1],
-	["Supernova", "Every 12 kills trigger a nova.", 4],
-	["Severance", "Double damage on critical hits.", 4],
-	["Biofilter", "+10 seconds of O2 from each tree.", 2]
+	["Company ammo", "All weapon damage", 0, .02],
+	["Steel toes", "Move speed and jump", 0, .015],
+	["Diamond drill", "Mining speed", 0, .03],
+	["Padding", "Maximum HP", 0, .02],
+	["Long barrel", "Ballistic range", 0, .025],
+	["Capacitor bank", "Energy fire rate", 1, .025],
+	["Bearing grease", "Melee damage", 1, .03],
+	["Blast permit", "Explosive radius", 1, .025],
+	["Double shift", "Ore yield, fractions carry over", 1, .04],
+	["Productivity", "Damage per new kill", 2, .00001],
+	["Fission", "Chance to explode on kill", 2, .02],
+	["Blood battery", "Base HP per blast kill", 2, .0005],
+	["Echo chamber", "Base blast damage as an echo", 3, .04],
+	["Spare magazine", "Ballistic projectile count", 3, .04],
+	["Turbocharger", "All weapon fire rates", 2, .03],
+	["Employee rate", "Bonus progress per ore", 2, .04],
+	["Siphon", "Base HP per kill", 3, .0002],
+	["Eagle eye", "Base critical chance", 1, .04],
+	["Supernova", "of enemy max HP as a blast every 12 kills", 4, .05],
+	["Severance", "Critical damage", 4, .05],
+	["Biofilter", "O2 per tree", 2, .03]
 ]
 const TYPES = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 17], [9, 10, 11, 14, 15, BIOFILTER], [12, 13, 16], [18, 19]]
 var weapons = {0: 1}
@@ -177,6 +186,18 @@ func stacks(id):
 	return items.get(id, 0)
 
 
+func effect(id):
+	return stacks(id) * ITEMS[id][3]
+
+
+static func percent(fraction: float) -> String:
+	return "+" + String.num(fraction * 100., 4).trim_suffix(".0") + "%"
+
+
+func item_text(id):
+	return percent(ITEMS[id][3]) + "  " + ITEMS[id][1]
+
+
 func has(id, tag):
 	return (FAMILY[id] & tag) != 0
 
@@ -186,63 +207,56 @@ func value(id):
 
 
 func maximum():
-	return 120. + value(11) + stacks(PLATING) * 20.
+	return BASE_HP * (1. + value(11) + effect(PLATING))
 
 
 func boots():
-	return value(9) + stacks(BOOTS) * .8
+	return value(9) + effect(BOOTS)
 
 
 func regen():
-	return value(12)
+	return BASE_HP * value(12)
 
 
 func pickup():
-	return 12. + value(13)
+	return BASE_PICKUP * (1. + value(13))
 
 
 func power():
-	return 1. + .10 * stacks(AMMO) + earned_boost
+	return 1. + effect(AMMO) + earned_boost
 
 
 func damage(id):
-	return (
-		DMG[id]
-		* (1. + stat(id, "damage"))
-		* power()
-		* (1. + .25 * stacks(LUBE) if has(id, MELEE) else 1.)
-	)
+	var melee = effect(LUBE) if has(id, MELEE) else 0.
+	return DMG[id] * (power() + stat(id, "damage") + melee)
 
 
 func critical(id):
-	return .095 + stat(id, "crit") + .15 * stacks(EYE)
+	return BASE_CRIT * (1. + stat(id, "crit") + effect(EYE))
 
 
 func critical_power(id):
-	return (1.85 + stat(id, "power")) * pow(2., stacks(FRACTURE))
+	return BASE_CRIT_POWER * (1. + stat(id, "power") + effect(FRACTURE))
 
 
 func reach(id, boosted = false):
-	var mul = 1. + value(8) + stat(id, "range") + (.25 if boosted else 0.)
+	var mul = 1. + value(8) + stat(id, "range") + (OVERDRIVE if boosted else 0.)
 	if has(id, BALLISTIC):
-		mul += .25 * stacks(SHAFT)
+		mul += effect(SHAFT)
 	if id == 4:
-		mul += stat(id, "size") + .25 * stacks(BLAST)
+		mul += stat(id, "size") + effect(BLAST)
 	return REACH[id] * mul
 
 
 func size(id):
-	return (
-		AREA[id]
-		* (1. + value(8) + stat(id, "size") + (.25 * stacks(BLAST) if has(id, EXPLOSIVE) else 0.))
-	)
+	var blast = effect(BLAST) if has(id, EXPLOSIVE) else 0.
+	return AREA[id] * (1. + value(8) + stat(id, "size") + blast)
 
 
 func speed(id, boosted = false):
-	var factor = (1. + stat(id, "speed")) * (1. + value(10) + .25 * stacks(TURBINE))
-	if has(id, ENERGY):
-		factor *= 1. + .2 * stacks(CELLS)
-	return factor * (2.41 if boosted else 1.)
+	var energy = effect(CELLS) if has(id, ENERGY) else 0.
+	var gain = stat(id, "speed") + value(10) + effect(TURBINE) + energy
+	return 1. + gain + (OVERDRIVE if boosted else 0.)
 
 
 func rate(id, boosted = false):
@@ -250,28 +264,33 @@ func rate(id, boosted = false):
 
 
 func count(id):
-	return COUNT[id] + stat(id, "count") + (stacks(DUPLEX) if has(id, BALLISTIC) else 0.)
+	var extra = effect(DUPLEX) if has(id, BALLISTIC) else 0.
+	return COUNT[id] * (1. + stat(id, "count") + extra)
 
 
-func threshold():
-	return maxi(3, 10 - stacks(PERK))
+func bonus_progress(ore):
+	return ore * (1. + effect(PERK))
 
 
-func ore_yield():
-	return 2 * stacks(BONUS)
+func ore_to_bonus(progress):
+	return maxi(0, ceili((BONUS_COST - progress) / bonus_progress(1) - .000001))
 
 
 func drill_time():
-	return 5. / (1. + .25 * stacks(DRILL))
+	return 5. / (1. + effect(DRILL))
 
 
 func tree_oxygen():
-	return 2. + 10. * stacks(BIOFILTER)
+	return BASE_TREE_OXYGEN * (1. + effect(BIOFILTER))
+
+
+func tree_label():
+	return "+" + String.num(tree_oxygen(), 2).trim_suffix(".0") + "s O2"
 
 
 func track_kill():
 	scored += 1
-	earned_boost += .0002 * stacks(PROFIT)
+	earned_boost += effect(PROFIT)
 
 
 func pick(list):
@@ -328,23 +347,10 @@ func text(card_data):
 	var k = card_data.key
 	if k == "":
 		return "New weapon"
-	var n = card_data.gain
 	var name_text = LABEL[k]
 	if k == "count":
 		name_text = {2: "Arc targets"}.get(card_data.id, "Projectiles")
-	var amount = String.num(n, 2).trim_suffix(".0")
-	match k:
-		"boots":
-			amount += " m/s"
-		"regen":
-			amount += " HP/s"
-		"pickup":
-			amount += " m"
-		"armor", "count":
-			pass
-		_:
-			amount = String.num(n * 100., 2).trim_suffix(".0") + "%"
-	return "+%s  %s" % [amount, name_text]
+	return percent(card_data.gain) + "  " + name_text
 
 
 func take(c):
@@ -381,14 +387,7 @@ func spin(force_tier := -1):
 			reels[i] = reels[j]
 			reels[j] = t
 	var loot = []
-	var remaining_perks = threshold() - 3
 	for i in 5 if tier == 4 else 1:
 		var quality = tier if i == 0 else mini(3, rarity())
-		var pool = TYPES[quality].duplicate()
-		if remaining_perks <= 0:
-			pool.erase(PERK)
-		var item = pick(pool)
-		if item == PERK:
-			remaining_perks -= 1
-		loot.append(item)
+		loot.append(pick(TYPES[quality]))
 	return {"tier": tier, "reels": reels, "loot": loot}

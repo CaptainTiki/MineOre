@@ -29,7 +29,7 @@ var xp = 0.
 var needed = FIRST_LEVEL_XP
 var kills = 0
 var ore = 0
-var progress = 0
+var progress = 0.
 var bundles = 0
 var best = 0
 var best_kills = 0
@@ -195,7 +195,7 @@ func start(lab := false, custom_seed := -1):
 	needed = FIRST_LEVEL_XP
 	next_draft = 0.
 	ore = 0
-	progress = 0
+	progress = 0.
 	delivered = 0
 	bundles = 0
 	kills = 0
@@ -278,7 +278,7 @@ func surge(n):
 
 func credit(n):
 	ore += n
-	progress += n
+	progress = snappedf(progress + kit.bonus_progress(n), .000001)
 
 
 func oxygen():
@@ -287,7 +287,7 @@ func oxygen():
 	stats.air_gained += seconds
 	deficit = 0.
 	audio.cue("Pickup", 1.12)
-	pop("BIOMASS    /    +%d s O2" % int(seconds), 1.45)
+	pop("BIOMASS    /    " + kit.tree_label(), 1.45)
 
 
 func heal(amount):
@@ -331,9 +331,9 @@ func on_kill(b, explosive):
 	if explosive:
 		stats.blasts += 1
 		var was = hp
-		heal(kit.stacks(kit.BATTERY) * 1.5)
+		heal(kit.BASE_HP * kit.effect(kit.BATTERY))
 		stats.from_battery += hp - was
-	heal(kit.stacks(kit.BOUNTY) * .5)
+	heal(kit.BASE_HP * kit.effect(kit.BOUNTY))
 	crystals.append([b.center(), XP_PER_BUG[b.kind], 0.])
 	if crystals.size() > 490:
 		crystals.pop_front()
@@ -344,7 +344,8 @@ func mark_hit(p, n, crit):
 		return
 	if labels.size() > 45:
 		labels.pop_front()
-	labels.append([p + Vector3.UP * .52, str(n), .61, crit])
+	var amount = String.num(n, 2) if n < 1. else str(roundi(n))
+	labels.append([p + Vector3.UP * .52, amount, .61, crit])
 
 
 func collect(dt):
@@ -377,10 +378,10 @@ func collect(dt):
 func resolve_rewards():
 	if state != PLAY:
 		return
-	if progress >= kit.threshold():
+	if progress >= kit.BONUS_COST:
 		if not field.shards.is_empty():
 			return
-		progress -= kit.threshold()
+		progress -= kit.BONUS_COST
 		begin_roll()
 	elif xp >= needed and elapsed >= next_draft:
 		xp -= needed
@@ -459,7 +460,7 @@ func start_shipping():
 	if ore < 1:
 		pop("EMPTY PACK    /    Mine at least one vein.")
 		return
-	if progress >= kit.threshold() or not field.shards.is_empty():
+	if progress >= kit.BONUS_COST or not field.shards.is_empty():
 		return
 	enter(DEPOSIT)
 
@@ -713,7 +714,7 @@ func _input(e):
 								die()
 								break
 					KEY_F4:
-						credit(kit.threshold())
+						credit(kit.BONUS_COST)
 					KEY_F5:
 						xp += needed
 						next_draft = 0.

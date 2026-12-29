@@ -197,7 +197,7 @@ func flight():
 			world_mark(v.p + Vector3.UP * (v.height + .6), "ORE  %dm" % ceili(r), GOLD)
 	for v in g.field.plants:
 		if g.hero.position.distance_to(v.p) < 16.:
-			world_mark(v.p + Vector3.UP * (v.height + .4), "+%ds O2" % k.tree_oxygen(), ICE)
+			world_mark(v.p + Vector3.UP * (v.height + .4), k.tree_label(), ICE)
 	if g.field.found or g.ready_hint:
 		var d = g.field.pad - g.hero.position
 		if d.length() > g.field.DEPOSIT_RANGE:
@@ -225,8 +225,9 @@ func flight():
 		word("ALL MINED", 277, 170, 16, GOLD, TYPE, 2)
 		bar(46, 189, 230, 7, 1., GOLD)
 	else:
-		word("%d / %d" % [g.progress, k.threshold()], 277, 170, 17, SUB, TYPE, 2)
-		bar(46, 189, 230, 7, float(g.progress) / k.threshold(), GOLD)
+		var credit = String.num(g.progress, 2).trim_suffix(".0")
+		word("%s / %d" % [credit, k.BONUS_COST], 277, 170, 16, SUB, TYPE, 2)
+		bar(46, 189, 230, 7, g.progress / k.BONUS_COST, GOLD)
 	if g.dev:
 		word("TEST RANGE", 45, 240, 17, GOLD, TYPE)
 	if not tall:
@@ -410,7 +411,7 @@ func draft():
 		word(k.NAMES[id].to_upper(), x + 22, ty, 39, PAPER, TITLE)
 		var info = k.TAGS[id] + "   /   " + k.AIM[id] if id < 8 else "Suit module"
 		word(info, x + 23, ty + 29, 15, SUB, TYPE)
-		word(k.DESC[id] if c.new else k.text(c), x + 22, ty + 69, 17 if c.new else 21, accent)
+		word(k.DESC[id] if c.new and id < 8 else k.text(c), x + 22, ty + 69, 17 if c.new else 21, accent)
 		word(
 			"INSTALL" if c.new else "RANK %d   >   %d" % [k.rank(id), k.rank(id) + 1],
 			x + 22,
@@ -484,13 +485,13 @@ func terminal():
 			var loot = k.ITEMS[list[i]]
 			box(x + 12, row, span - 24, 40, Color("152035"))
 			word(loot[0], x + 26, row + 26, 17, Color(k.TINT[loot[2]]))
-			word(loot[1], x + span - 25, row + 25, 15, PAPER, BOLD, 2)
+			word(k.item_text(list[i]), x + span - 25, row + 25, 15, PAPER, BOLD, 2)
 		y += 234
 	else:
 		var entry = k.ITEMS[list[0]]
 		box(x + 21, y, span - 42, 118, PANEL)
 		mid(entry[0].to_upper(), y + 52, 46, tint, TITLE)
-		mid(entry[1], y + 89, 19, PAPER)
+		mid(k.item_text(list[0]), y + 89, 19, PAPER)
 		y += 139
 	if age >= .27:
 		button("spin", w * .5 - 188, y, 376, 56, "Back to work", "SPACE", true)
@@ -523,8 +524,8 @@ func pause_page():
 	else:
 		rows.append_array(
 			[
-				["GOLD DIAMOND", "Mine a vein for ore and a bonus."],
-				["CYAN CROSS", "Break a tree for +%ds O2." % g.kit.tree_oxygen()]
+				["GOLD DIAMOND", "Mine 5–10 ore. Fill the bar for a bonus."],
+				["CYAN CROSS", "Break a tree for %s." % g.kit.tree_label()]
 			]
 		)
 	for i in rows.size():
@@ -541,7 +542,7 @@ func deposit():
 	header("OUTBOUND FREIGHT   /   GLASS PRAIRIE", "SHIP %d ORE?" % game.ore, y)
 	mid("Loading your pack ends this shift.", y + 139, 23)
 	var all_mined = game.field.veins.is_empty()
-	var remaining = maxi(0, game.kit.threshold() - game.progress)
+	var remaining = game.kit.ore_to_bonus(game.progress)
 	mid("All veins mined." if all_mined else "%d more ore to your next bonus." % remaining,
 			y + 179, 18, GOLD, TYPE)
 	button("ship", w * .5 - 229, y + 226, 458, 61, "Load and launch", "E", true)

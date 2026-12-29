@@ -27,12 +27,15 @@ func horizontal(a, b):
 func check_layouts():
 	var field = game.field
 	var height = game.hero.standing_height()
+	var rolls = {}
 	for i in 64:
 		field.place(i * 7919, game.land, game.fx, height)
 		check(field.veins.size() == 10 and field.plants.size() == 24, "Resource count")
 		var nearby = 0
 		var positions = []
 		for vein in field.veins:
+			rolls[vein.yield_ore] = true
+			check(vein.yield_ore in range(5, 11), "Ore yield out of range")
 			if horizontal(vein.p, field.START) < field.SCANNER:
 				nearby += 1
 			for p in positions:
@@ -47,6 +50,7 @@ func check_layouts():
 			for p in positions:
 				check(horizontal(tree.p, p) >= 22., "Tree spacing")
 			positions.append(tree.p)
+	check(rolls.size() == 6, "Seeds cover every ore roll")
 
 
 func check_opening():
@@ -76,9 +80,11 @@ func check_harvest():
 		var p = field.plants[0].p + Vector3.UP
 		field.harvest(p, 1.)
 		field.harvest(p, 1.)
-		check(game.air - before == 2. + 10. * count, "Tree payout and single use")
+		check(is_equal_approx(game.air - before, 2. + .06 * count), "Tree payout and single use")
+		check(game.toast.contains(game.kit.tree_label()), "Show fractional oxygen")
 		game.kit.grant(game.kit.BIOFILTER)
 	var vein = field.veins[0]
+	vein.yield_ore = 6
 	game.hero.place(vein.p)
 	for frame in 120:
 		field.tick(DT, game.hero, game.kit, frame * DT)
@@ -91,8 +97,64 @@ func check_harvest():
 		field.tick(DT, game.hero, game.kit, 2. + frame * DT)
 		game.fx.tick(DT, game.land)
 	game.resolve_rewards()
-	check(game.ore == 10 and field.veins.size() == 9, "Mining and jumping")
-	check(game.state == game.ROLL and game.bundles == 1, "Guaranteed first bonus")
+	check(game.ore == 6 and field.veins.size() == 9, "Leaving and jumping preserve the ore roll")
+	check(game.state == game.PLAY and game.progress == 6, "Partial vein banks progress")
+	game.credit(7)
+	game.resolve_rewards()
+	check(game.state == game.ROLL and game.bundles == 1, "Two veins trigger one bonus")
+	check(game.ore == 13 and game.progress == 3, "Keep cargo and carry surplus progress")
+
+
+func check_mining_bonuses():
+	game.start(false, 1437)
+	game.deploy()
+	var field = game.field
+	var kit = game.kit
+	kit.grant(kit.BONUS)
+	kit.grant(kit.PERK)
+	for amount in [5, 10, 10]:
+		var vein = field.veins[0]
+		vein.yield_ore = amount
+		field.break_vein(vein, kit)
+		field.update_shards(1.2, game.hero.position)
+	check(game.ore == 26, "4% bonus on 25 ore makes one extra shard")
+	check(is_equal_approx(game.progress, 27.04), "Progress perk only affects bonus credit")
+	var next_vein = field.veins[0]
+	next_vein.yield_ore = 5
+	field.break_vein(next_vein, kit)
+	field.update_shards(1.2, game.hero.position)
+	check(is_equal_approx(field.ore_remainder, .2), "Keep partial ore for the next vein")
+	game.resolve_rewards()
+	check(game.bundles == 1 and is_equal_approx(game.progress, 22.24), "Surplus bonuses stay queued")
+	game.start(false, 1437)
+	game.deploy()
+	check(game.ore == 0 and game.progress == 0. and field.ore_remainder == 0., "Clear shift balances")
+	game.credit(10)
+	game.resolve_rewards()
+	check(game.state == game.ROLL and game.progress == 0., "A ten can still pay immediately")
+
+
+func check_stacks():
+	var k = game.Kit.new(6)
+	for i in 3:
+		k.take({"id": 6, "key": "damage", "gain": k.STEP.damage})
+		k.take({"id": 6, "key": "speed", "gain": k.STEP.speed})
+		for item in [k.AMMO, k.LUBE, k.TURBINE, k.CELLS, k.FRACTURE, k.BIOFILTER, k.DUPLEX]:
+			k.grant(item)
+	check(is_equal_approx(k.damage(6), k.DMG[6] * 1.24), "Weapon, global and melee damage add")
+	check(is_equal_approx(k.speed(6), 1.24), "Weapon, global and energy rate add")
+	check(is_equal_approx(k.critical_power(6), k.BASE_CRIT_POWER * 1.15), "Linear crit damage")
+	check(is_equal_approx(k.count(0), 1.12), "Partial extra projectile chance")
+	check(k.tree_label() == "+2.18s O2", "Three filters add 9%")
+	check(k.item_text(k.PROFIT).begins_with("+0.001%"), "Show small gains")
+	k.take(k.card(11))
+	k.grant(k.PLATING)
+	check(is_equal_approx(k.maximum(), k.BASE_HP * 1.05), "Armor and padding use base HP")
+	k.take(k.card(9))
+	k.grant(k.BOOTS)
+	for sprint in [false, true]:
+		var base = game.hero.stride(sprint, 0.)
+		check(is_equal_approx(game.hero.stride(sprint, k.boots()), base * 1.035), "Movement scales")
 
 
 func run():
@@ -103,6 +165,8 @@ func run():
 	check_layouts()
 	check_opening()
 	check_harvest()
+	check_mining_bonuses()
+	check_stacks()
 	game.free()
 	print("Balance checks finished with %d failures." % failures)
 	quit(int(failures > 0))

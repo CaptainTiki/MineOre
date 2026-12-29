@@ -1,7 +1,7 @@
 extends Node3D
 
 signal killed(bug, blast)
-signal impact(p: Vector3, amount: int, crit: bool)
+signal impact(p: Vector3, amount: float, crit: bool)
 signal hit_ground(p: Vector3, radius: float)
 signal cue(kind: String)
 signal shock(force: float)
@@ -71,8 +71,9 @@ func schedule(wait, p, r, amount, tint, id):
 func hit(b, amount, id, blast = false):
 	if b.hp <= 0.:
 		return
-	var chance = kit.critical(id) if id < 8 else .095
-	var factor = kit.critical_power(id) if id < 8 else 1.85
+	# Secondary effects pay their listed fraction without a second crit roll.
+	var chance = kit.critical(id) if id < 8 else 0.
+	var factor = kit.critical_power(id) if id < 8 else 1.
 	var tiers = floori(chance) + int(randf() < fposmod(chance, 1.))
 	var damage = amount * (1. + (factor - 1.) * tiers)
 	var effective = minf(damage, b.hp)
@@ -81,7 +82,7 @@ func hit(b, amount, id, blast = false):
 	b.flash = 1.
 	var p = b.center()
 	b.drift = (b.p - pilot.position).normalized() * (5. if blast else 1.)
-	impact.emit(p, roundi(damage), tiers > 0)
+	impact.emit(p, damage, tiers > 0)
 	var blood = Color(swarm.BLOOD[b.kind])
 	if b.hp > 0.:
 		fx.burst(p, blood, 3, 2.7)
@@ -91,19 +92,12 @@ func hit(b, amount, id, blast = false):
 	fx.burst(p, blood, 17, 5.4 + b.size)
 	kit.track_kill()
 	killed.emit(b, blast)
-	var n = kit.stacks(kit.FISSION)
-	if n and randf() < 1. - pow(.67, n):
-		schedule(
-			.13,
-			p,
-			(4.7 + .55 * n) * (1. + kit.value(8)),
-			(39. + 12. * n) * kit.power(),
-			Color("a7ff34"),
-			8
-		)
-	var novas = kit.stacks(kit.NOVA)
-	if novas and kit.scored % 12 == 0:
-		schedule(.19, p, 12. + novas * 2., 200. * novas * kit.power(), GOLD, 10)
+	var chance_to_burst = kit.effect(kit.FISSION)
+	if chance_to_burst > 0. and randf() < chance_to_burst:
+		schedule(.13, p, 4.7 * (1. + kit.value(8)), b.peak * .25, Color("a7ff34"), 8)
+	var nova = kit.effect(kit.NOVA)
+	if nova > 0. and kit.scored % 12 == 0:
+		schedule(.19, p, 12., b.peak * nova, GOLD, 10)
 
 
 func explode(p, r, damage, tint, id):
@@ -117,9 +111,9 @@ func explode(p, r, damage, tint, id):
 	for b in swarm.bugs:
 		if b.hp > 0. and b.center().distance_to(p) <= r + b.size * .5:
 			hit(b, damage, id, true)
-	var echo = kit.stacks(kit.ECHO)
-	if echo and id in [1, 3, 4]:
-		schedule(.35, p, r * 1.14, damage * (.45 + .2 * echo), tint, 9)
+	var echo = kit.effect(kit.ECHO)
+	if echo > 0. and id in [1, 3, 4]:
+		schedule(.35, p, r, kit.DMG[id] * echo, tint, 9)
 
 
 func bolt(a: Vector3, b: Vector3):
@@ -142,7 +136,7 @@ func fire(id: int):
 	var b = swarm.target(from, radius)
 	if not b:
 		return
-	cd[id] = 1. / kit.rate(id, power_time > 0.)
+	cd[id] += 1. / kit.rate(id, power_time > 0.)
 	var shots = kit.count(id)
 	var count = floori(shots) + int(randf() < fposmod(shots, 1.))
 	var p = b.center()
@@ -164,8 +158,9 @@ func fire(id: int):
 				fx.beam(muzzle + Vector3.UP * i * .045, mark.center(), CYAN, size * .52, .104)
 				fx.orb(muzzle, Color("bdffff"), .29)
 				hit(mark, raw, id)
-				# Enlarged projectiles can clip adjacent bugs.
-				if size > .14:
+				# Scale glancing hits with size instead of unlocking a large splash hit.
+				var splash = size / kit.AREA[id] - 1.
+				if splash > 0.:
 					for other in swarm.bugs:
 						if (
 							other != mark
@@ -173,7 +168,7 @@ func fire(id: int):
 							and other.center().distance_to(from) <= radius
 							and other.center().distance_to(mark.center()) < size * 3. + .3
 						):
-							hit(other, raw * .5, id)
+							hit(other, kit.DMG[id] * splash, id)
 		1:
 			for i in count:
 				var mark = b if i == 0 else swarm.target(from, radius, seen)
@@ -300,9 +295,13 @@ func tick(dt):
 		if id == 7:
 			orbit(dt)
 			continue
-		cd[id] -= dt
+		# Carry frame overshoot between salvos so small rate gains take effect.
+		# If there was no target, discard any debt instead of banking shots.
+		if cd[id] > 0.:
+			cd[id] -= dt
 		if cd[id] <= 0.:
 			fire(id)
+			cd[id] = maxf(cd[id], 0.)
 	for i in range(rockets.size() - 1, -1, -1):
 		var m = rockets[i]
 		m[3] += dt

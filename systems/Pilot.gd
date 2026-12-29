@@ -2,15 +2,16 @@ extends Node3D
 
 
 static func stride(sprinting: bool, boosters: float) -> float:
-	return (RUN if sprinting else WALK) + boosters
+	return (RUN if sprinting else WALK) * (1. + boosters)
 
 
 static func thrust(boosters: float) -> float:
-	return 11.5 + boosters * .61
+	# Jump height varies with the square of launch speed.
+	return 11.5 * sqrt(1. + boosters)
 
 
 static func jet_count(boosters: float) -> int:
-	return 1 + int(boosters / 2.4)
+	return 1 + floori(boosters)
 
 
 const WALK = 8.6
@@ -101,9 +102,9 @@ func move(
 	if crouch and cooldown <= 0.:
 		slide = .57
 		cooldown = 1.08
-		v = (move_dir if move_dir.length() > .05 else -basis.z) * (23. + boosters)
+		v = (move_dir if move_dir.length() > .05 else -basis.z) * 23. * (1. + boosters)
 	if slide > 0.:
-		v = v.move_toward(move_dir * 19., dt * 13.)
+		v = v.move_toward(move_dir * 19. * (1. + boosters), dt * 13.)
 	else:
 		v = v.move_toward(move_dir * stride(sprint, boosters), dt * (60. if grounded else 24.))
 	if leap and (coyote > 0. or jets > 0):
