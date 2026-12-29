@@ -12,6 +12,8 @@ const MINT = Color("71ffd7")
 const LANDING = preload("res://systems/Terrain.gd").LANDING
 const START = Vector3(LANDING.x, 0, LANDING.y)
 const MINE_RANGE = 4.6
+const DRILL_DECAY = .08
+const SHATTER_SPEED = 18.
 const DEPOSIT_RANGE = 7.6
 const SCANNER = 52.
 const VEIN_COUNT = 10
@@ -28,7 +30,6 @@ var shards = []
 var ore_remainder = 0.
 var found = false
 var active = null
-var progress = 0.
 var pad: Vector3
 var land
 var fx
@@ -54,7 +55,6 @@ func clear():
 	shards.clear()
 	ore_remainder = 0.
 	active = null
-	progress = 0.
 	found = false
 	biocount = 0
 	touched = false
@@ -165,6 +165,7 @@ func make_resource(p, mesh, parent, records, scale_y):
 	var record = {"p": instance.position, "mesh": instance, "height": mesh.get_aabb().end.y * scale_y}
 	if mesh == ORE:
 		record.ring = mining_ring(p)
+		record.progress = 0.
 	records.append(record)
 
 
@@ -193,6 +194,20 @@ func harvest(p, r):
 		tree_harvested.emit()
 
 
+# Only the crystal itself breaks on impact. Sweep the path so even a fast
+# slide or projectile can make contact between frames.
+func shatter_on_path(a: Vector3, b: Vector3, kit, padding := 0.):
+	for i in range(veins.size() - 1, -1, -1):
+		var v = veins[i]
+		var core: Vector3 = v.p + Vector3.UP * v.height * .5
+		var radius: float = v.height * .36 + padding
+		var closest := Geometry3D.get_closest_point_to_segment(core, a, b)
+		if closest.distance_squared_to(core) > radius * radius:
+			continue
+		if land.clear_line(a, closest) and land.clear_line(closest, core):
+			break_vein(v, kit)
+
+
 func break_vein(v, kit):
 	# Bank partial bonus ore until it makes a whole, collectible shard.
 	ore_remainder = snappedf(ore_remainder + v.yield_ore * kit.effect(kit.BONUS), .000001)
@@ -205,12 +220,12 @@ func break_vein(v, kit):
 	fx.pulse(at, AMBER, 4.)
 	fx.burst(at, AMBER, 48, 6.)
 	cue.emit("Crack", 1.)
-	drill_stopped.emit()
+	if active == v:
+		drill_stopped.emit()
+		active = null
 	for i in amount:
 		var dir = Vector3.RIGHT.rotated(Vector3.UP, TAU * i / float(amount))
 		shards.append([at, dir * 5. + Vector3.UP * rng.randf_range(2., 5.), .0])
-	active = null
-	progress = 0.
 
 
 func update_shards(dt, p):
@@ -234,11 +249,13 @@ func update_shards(dt, p):
 		cue.emit("Pickup", .76)
 
 
-func tick(dt, hero, kit, t):
+func tick(dt, hero, kit, t, previous: Vector3):
 	var p = hero.position
 	var suit = p + Vector3.UP * 1.22
 	update_shards(dt, suit)
 	harvest(suit, 1.75)
+	if hero.grounded and hero.slide > 0. and hero.horizontal_speed() >= SHATTER_SPEED:
+		shatter_on_path(previous + Vector3.UP * 1.22, suit, kit, .55)
 	if not found and pad.distance_to(p) < SCANNER + 5.:
 		found = true
 		discovered.emit()
@@ -248,6 +265,10 @@ func tick(dt, hero, kit, t):
 		for j in range(-8, 9):
 			var edge = land.ground(p.normalized().rotated(Vector3.UP, j * .017) * 139.)
 			fx.beam(edge, edge + Vector3.UP * 2., Color("ff7951"), .067, .07)
+	_mine(dt, p, suit, kit, t)
+
+
+func _mine(dt, p, suit, kit, t):
 	var candidate = null
 	var best = MINE_RANGE
 	for v in veins:
@@ -264,17 +285,20 @@ func tick(dt, hero, kit, t):
 			active.mesh.position = active.p
 			drill_stopped.emit()
 		active = candidate
-		progress = 0.
 		if active:
 			cue.emit("Drill", 2.15 / kit.drill_time())
+	for v in veins:
+		if v.progress > 0. and v != active:
+			v.progress = maxf(0., v.progress - dt * DRILL_DECAY)
 	if active:
-		progress += dt / kit.drill_time()
+		active.progress += dt / kit.drill_time()
+		var progress = active.progress
 		var q = active.p + Vector3.UP * 1.55
 		active.mesh.position = active.p + Vector3(sin(52. * t), 0, cos(63. * t)) * progress * .12
 		fx.beam(suit, q, AMBER, .042 + .062 * progress, .05)
 		fx.circle(q, MINT, 1.4 - progress * 1.19)
 		fx.burst(q, AMBER, 2, 2. + 3. * progress)
-		if progress >= 1.:
+		if progress >= 1. - .000001:
 			break_vein(active, kit)
 
 

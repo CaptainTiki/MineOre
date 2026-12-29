@@ -3,6 +3,7 @@ extends Node3D
 signal killed(bug, blast)
 signal impact(p: Vector3, amount: float, crit: bool)
 signal hit_ground(p: Vector3, radius: float)
+signal shot_path(a: Vector3, b: Vector3)
 signal cue(kind: String)
 signal shock(force: float)
 const CYAN = Color("78faff")
@@ -159,7 +160,9 @@ func fire(id: int):
 				if not mark:
 					break
 				seen.append(mark)
-				fx.beam(muzzle + Vector3.UP * i * .045, mark.center(), CYAN, size * .52, .104)
+				var origin = muzzle + Vector3.UP * i * .045
+				fx.beam(origin, mark.center(), CYAN, size * .52, .104)
+				shot_path.emit(origin, mark.center())
 				fx.orb(muzzle, Color("bdffff"), .29)
 				hit(mark, raw, id)
 				# Scale glancing hits with size instead of unlocking a large splash hit.
@@ -188,6 +191,7 @@ func fire(id: int):
 					break
 				p = b.center()
 				bolt(muzzle, p)
+				shot_path.emit(muzzle, p)
 				seen.append(b)
 				hit(b, raw, id)
 				muzzle = p
@@ -195,6 +199,7 @@ func fire(id: int):
 		3:
 			var top = p + Vector3(3., 70., 1.)
 			fx.beam(top, p, PINK, 1.24, .46)
+			shot_path.emit(top, p)
 			fx.beam(top, p + Vector3(0, 0, .48), Color("ffe0ec"), .61, .43)
 			for i in 4:
 				var d = Vector3.RIGHT.rotated(Vector3.UP, PI * .5 * i) * 1.94
@@ -224,6 +229,7 @@ func fire(id: int):
 				end = muzzle.lerp(end, land.line_fraction(muzzle, end))
 				var beam_length = muzzle.distance_to(end)
 				fx.beam(muzzle, end, color, .33, .219)
+				shot_path.emit(muzzle, end)
 				fx.beam(muzzle, end + Vector3.UP * .12, Color("ffffef"), .135, .13)
 				for other in swarm.bugs:
 					var d = other.center() - muzzle
@@ -331,6 +337,7 @@ func tick(dt):
 		var fraction = land.line_fraction(prev, next, .08)
 		m[0] = prev.lerp(next, fraction)
 		fx.beam(prev, m[0], GOLD, .11, .145)
+		shot_path.emit(prev, m[0])
 		fx.orb(m[0], Color("fff4a8"), .43)
 		if arrived or fraction < 1.:
 			explode(m[0], m[6], m[5], GOLD, 1)

@@ -16,6 +16,12 @@ static func jet_count(boosters: float) -> int:
 
 const WALK = 8.6
 const RUN = 13.6
+const SLIDE_SPEED = 23.
+const MAX_SPEED = 32.
+const GRAVITY = 26.
+const AIR_ACCEL = 24.
+const SLIDE_DRAG = 5.
+const RUN_DRAG = 6.
 var velocity = Vector3.ZERO
 var grounded = true
 var slide = 0.
@@ -40,6 +46,10 @@ func _ready():
 func standing_height() -> float:
 	var helmet = $Body/Helmet
 	return helmet.position.y + helmet.get_aabb().end.y
+
+
+func horizontal_speed() -> float:
+	return Vector2(velocity.x, velocity.z).length()
 
 
 func fit(weapons: Dictionary):
@@ -144,6 +154,47 @@ func _traverse(dt: float, terrain):
 	velocity.z = speed.y
 
 
+# Turn the heading separately so steering cannot shorten the velocity vector.
+static func _steer(v: Vector3, input: Vector3, angle: float) -> Vector3:
+	if input.is_zero_approx() or v.is_zero_approx():
+		return v
+	var turn := v.signed_angle_to(input, Vector3.UP)
+	return v.rotated(Vector3.UP, clampf(turn, -angle, angle))
+
+
+func _air_move(v: Vector3, wish: Vector3, dt: float) -> Vector3:
+	if wish.is_zero_approx():
+		return v
+	var speed := v.length()
+	if speed < .01:
+		return v.move_toward(wish, AIR_ACCEL * dt)
+	var heading := _steer(v / speed, wish, AIR_ACCEL * dt / maxf(speed, WALK))
+	var gain := clampf(wish.length() - speed, 0., AIR_ACCEL * dt)
+	return heading * (speed + gain)
+
+
+func _ground_move(
+	v: Vector3, wish: Vector3, dt: float, terrain, sprint: bool, boosters: float
+) -> Vector3:
+	if slide > 0.:
+		v = _steer(v, wish, dt * .85).move_toward(Vector3.ZERO, SLIDE_DRAG * dt)
+	else:
+		# Ease out of excess speed on landing. Braking and sharp turns stay responsive.
+		var carrying := (
+			v.dot(wish) > wish.length_squared() and v.normalized().dot(wish.normalized()) > .9
+		)
+		v = v.move_toward(wish, dt * (RUN_DRAG if carrying else 60.))
+		if not sprint or wish.is_zero_approx():
+			return v
+	# Project gravity onto the ground, then along travel. Cross slopes don't steer the pilot.
+	var heading := v.normalized()
+	var downhill := Vector3.DOWN.slide(terrain.normal(position))
+	var accel := GRAVITY * downhill.dot(heading)
+	if slide <= 0.:
+		accel = maxf(0., accel)
+	return heading * clampf(v.length() + accel * dt, 0., MAX_SPEED * (1. + boosters))
+
+
 func move(
 	dt: float, terrain, move_dir: Vector3, sprint: bool, leap: bool, crouch: bool, boosters: float, fx
 ):
@@ -157,29 +208,33 @@ func move(
 		coyote -= dt
 	if move_dir.length_squared() > .01:
 		rotation.y = lerp_angle(rotation.y, atan2(-move_dir.x, -move_dir.z), minf(dt * 13., 1.))
-	var v = Vector3(velocity.x, 0, velocity.z)
+	var v := Vector3(velocity.x, 0, velocity.z)
+	var wish := move_dir * stride(sprint, boosters)
 	if crouch and cooldown <= 0.:
 		slide = .57
 		cooldown = 1.08
-		v = (move_dir if move_dir.length() > .05 else -basis.z) * 23. * (1. + boosters)
-	if slide > 0.:
-		v = v.move_toward(move_dir * 19. * (1. + boosters), dt * 13.)
-	else:
-		v = v.move_toward(move_dir * stride(sprint, boosters), dt * (60. if grounded else 24.))
+		var direction := move_dir.normalized() if move_dir.length() > .05 else -basis.z
+		v = direction * maxf(v.length(), SLIDE_SPEED * (1. + boosters))
 	if leap and (coyote > 0. or jets > 0):
 		if coyote <= 0.:
 			jets -= 1
+		# Launch before drag. The normal jump assist must never overwrite slide momentum.
+		if slide <= 0. and v.length() <= wish.length() and v.dot(move_dir) >= 0.:
+			v += move_dir * 2.
 		velocity.y = thrust(boosters) * (1.12 if slide > 0. else 1.)
 		grounded = false
 		coyote = -1.
 		slide = 0.
-		v += move_dir * 2.
 		fx.burst(position + Vector3.UP * .32, Color("75eaff"), 11, 5)
+	elif not grounded:
+		v = _air_move(v, wish, dt)
+	else:
+		v = _ground_move(v, wish, dt, terrain, sprint, boosters)
 	velocity.x = v.x
 	velocity.z = v.z
-	velocity.y = maxf(-36., velocity.y - dt * 26.)
+	velocity.y = maxf(-36., velocity.y - dt * GRAVITY)
 	_traverse(dt, terrain)
-	var sp = Vector2(velocity.x, velocity.z).length()
+	var sp = horizontal_speed()
 	var active = clampf(sp / 9., 0., 1.)
 	step += dt * maxf(6., sp * 1.27)
 	var duck = slide > 0. and grounded

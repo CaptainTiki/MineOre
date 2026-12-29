@@ -84,6 +84,20 @@ func check_terrain():
 		hero.move(DT, land, -end, false, false, false, 0., game.fx)
 		check(hero.grounded, "Ramp walk without jumping")
 	check(hero.position.y - start_y > 14., "Climbed to the upper shelf")
+	var ramp = land.ground(center + end * (ridge.extent.x - 37.) + side * 10.)
+	for sliding in [false, true]:
+		hero.place(ramp)
+		hero.velocity = end * hero.RUN
+		for i in 17:
+			hero.move(DT, land, end, true, false, sliding and i == 0, 0., game.fx)
+		var speed = hero.horizontal_speed()
+		check(speed > (hero.SLIDE_SPEED if sliding else hero.RUN), "Downhill acceleration")
+		hero.move(DT, land, end, true, true, false, 0., game.fx)
+		check(is_equal_approx(hero.horizontal_speed(), speed), "Carry downhill speed into a jump")
+	hero.place(ramp)
+	for i in 17:
+		hero.move(DT, land, -end, true, false, i == 0, 0., game.fx)
+	check(hero.horizontal_speed() < hero.SLIDE_SPEED, "No uphill slide boost")
 	# The cliff at the center of the same ridge should block movement and rays.
 	hero.place(land.ground(center + side * 32.))
 	var from = hero.position + Vector3.UP * 2.
@@ -93,6 +107,46 @@ func check_terrain():
 	for i in 120:
 		hero.move(DT, land, -side, true, false, i == 0, 0., game.fx)
 	check(hero.position.y < 5., "Sprinting and sliding cannot scale the cliff")
+
+
+func check_momentum():
+	game.start(false, 1437)
+	game.deploy()
+	var hero = game.hero
+	var land = game.land
+	var base_fov = game.cam.fov
+	hero.velocity = Vector3.FORWARD * hero.RUN
+	game.view(0.)
+	var sprint_fov = game.cam.fov
+	check(sprint_fov > base_fov, "Sprinting widens the view")
+	for fps in [30, 60, 120]:
+		var dt = 1. / fps
+		hero.place(game.field.START)
+		for i in int(.2 * fps):
+			hero.move(dt, land, Vector3.FORWARD, true, false, i == 0, 0., game.fx)
+		var speed = hero.horizontal_speed()
+		check(speed > hero.RUN, "Slide faster than sprint")
+		var launch = hero.velocity
+		hero.move(dt, land, Vector3.RIGHT, false, true, false, 0., game.fx)
+		check(not hero.grounded and hero.slide == 0., "Jump exits slide")
+		check(hero.velocity.slide(Vector3.UP).is_equal_approx(launch), "Preserve launch vector")
+		for i in int(.5 * fps):
+			var steer = Vector3.ZERO if i < .2 * fps else Vector3.RIGHT
+			hero.move(dt, land, steer, false, false, false, 0., game.fx)
+			check(is_equal_approx(hero.horizontal_speed(), speed), "Air steering preserves speed")
+		check(hero.velocity.x > 1. and hero.velocity.z < -1., "Steer in a bounded arc")
+		game.view(0.)
+		check(game.cam.fov > sprint_fov, "Slide FOV persists through the jump")
+		hero.move(dt, land, Vector3.FORWARD, true, true, false, 0., game.fx)
+		check(hero.jets == 0 and is_equal_approx(hero.horizontal_speed(), speed), "Jet keeps speed")
+	hero.velocity = Vector3.DOWN * 36.
+	game.view(0.)
+	check(game.cam.fov == base_fov, "Falling alone does not widen the view")
+	hero.velocity = Vector3.RIGHT * 100.
+	game.view(DT)
+	check(game.cam.fov > base_fov and game.cam.fov < base_fov + 11., "FOV eases in")
+	game.view(0.)
+	check(game.cam.fov == base_fov + 11., "Speed FOV is bounded")
 
 
 func check_opening():
@@ -128,16 +182,23 @@ func check_harvest():
 	var vein = field.veins[0]
 	vein.yield_ore = 6
 	game.hero.place(vein.p)
-	for frame in 120:
-		field.tick(DT, game.hero, game.kit, frame * DT)
-	check(is_equal_approx(field.progress, .4), "Five second drill")
+	drill_frames(30)
+	check(is_equal_approx(vein.progress, .5), "One second drill")
 	game.hero.place(vein.p + Vector3.RIGHT * 4.7)
-	field.tick(DT, game.hero, game.kit, 2.)
-	check(field.active == null and field.progress == 0., "Leaving resets the drill")
+	drill_frames(60)
+	check(field.active == null and is_equal_approx(vein.progress, .42), "Gradual drill decay")
+	check(vein.mesh.position == vein.p, "Inactive crystal stops shaking")
+	var other = field.veins[1]
+	game.hero.place(other.p)
+	drill_frames(6)
+	check(is_equal_approx(other.progress, .1), "Separate drill progress on each vein")
 	game.hero.place(vein.p + Vector3.UP * 5.)
-	for frame in 380:
-		field.tick(DT, game.hero, game.kit, 2. + frame * DT)
-		game.fx.tick(DT, game.land)
+	drill_frames(35)
+	check(field.active == vein and vein.progress > .99, "Airborne mining resumes prior work")
+	drill_frames(1)
+	check(field.shards.size() == 6 and field.active == null, "Break once on completion")
+	drill_frames(75)
+	check(other.progress == 0., "Abandoned progress decays fully")
 	game.resolve_rewards()
 	check(game.ore == 6 and field.veins.size() == 9, "Leaving and jumping preserve the ore roll")
 	check(game.state == game.PLAY and game.progress == 6, "Partial vein banks progress")
@@ -145,6 +206,74 @@ func check_harvest():
 	game.resolve_rewards()
 	check(game.state == game.ROLL and game.bundles == 1, "Two veins trigger one bonus")
 	check(game.ore == 13 and game.progress == 3, "Keep cargo and carry surplus progress")
+
+
+func drill_frames(count):
+	for i in count:
+		game.field.tick(DT, game.hero, game.kit, i * DT, game.hero.position)
+		game.fx.tick(DT, game.land)
+
+
+func check_moving_harvest():
+	game.start(false, 1437)
+	game.deploy()
+	var field = game.field
+	var hero = game.hero
+	for mode in ["walk", "sprint", "slide"]:
+		var vein = field.veins[0]
+		var start = game.land.ground(vein.p + Vector3.BACK * 5.)
+		hero.place(start)
+		hero.velocity = Vector3.FORWARD * hero.stride(mode != "walk", 0.)
+		var before = game.ore
+		for i in 90:
+			var prev = hero.position
+			hero.move(DT, game.land, Vector3.FORWARD, mode != "walk", false,
+				mode == "slide" and i == 0, 0., game.fx)
+			field.tick(DT, hero, game.kit, i * DT, prev)
+			game.fx.tick(DT, game.land)
+			if not vein.mesh.visible:
+				if mode == "slide":
+					check(hero.slide > 0. and i < 20, "Direct slide shatters before drilling")
+				break
+		if mode == "sprint":
+			check(vein.mesh.visible and vein.progress > .5, "Sprint leaves partial progress")
+		else:
+			field.update_shards(1.2, hero.position)
+			check(game.ore - before == vein.yield_ore, "Single payout during " + mode)
+	var target = field.veins[0]
+	hero.place(target.p)
+	hero.slide = .4
+	hero.velocity = Vector3.RIGHT * (field.SHATTER_SPEED - 1.)
+	drill_frames(1)
+	check(field.active == target, "Slow contact only drills")
+	hero.velocity = Vector3.RIGHT * hero.SLIDE_SPEED
+	hero.grounded = false
+	drill_frames(1)
+	check(target.mesh.visible, "Air dash cannot shatter ore")
+
+
+func check_shots():
+	game.starter = 0
+	game.start(false, 1437)
+	game.deploy()
+	var field = game.field
+	var target = field.veins[0]
+	var core = target.p + Vector3.UP * target.height * .5
+	var behind_ridge = Vector3(core.x, core.y, -60.)
+	check(not game.land.clear_line(behind_ridge, core), "Ridge between gun and first vein")
+	game.guns.shot_path.emit(behind_ridge, core)
+	game.guns.shot_path.emit(core + Vector3.RIGHT * 6., core + Vector3.RIGHT * 2.)
+	game.swarm.clear()
+	game.guns.explode(target.p + Vector3.UP, 5., 1., Color.WHITE, 1)
+	check(target.mesh.visible, "Blocked shots, misses and splash leave the vein intact")
+	game.hero.place(game.land.ground(target.p + Vector3.BACK * 4.))
+	drill_frames(1)
+	check(field.active == target, "Drilling before the first shot")
+	var bug = game.swarm.add(target.p + Vector3.FORWARD * 4., 0, game.land)
+	game.guns.fire(0)
+	game.guns.fire(0)
+	check(bug.hp <= 0. and not target.mesh.visible, "Shots cross the ore and still hit the bug")
+	check(field.shards.size() == target.yield_ore and field.active == null, "No double payout")
 
 
 func check_mining_bonuses():
@@ -181,8 +310,9 @@ func check_stacks():
 	for i in 3:
 		k.take({"id": 6, "key": "damage", "gain": k.STEP.damage})
 		k.take({"id": 6, "key": "speed", "gain": k.STEP.speed})
-		for item in [k.AMMO, k.LUBE, k.TURBINE, k.CELLS, k.FRACTURE, k.BIOFILTER, k.DUPLEX]:
+		for item in [k.AMMO, k.LUBE, k.TURBINE, k.CELLS, k.FRACTURE, k.BIOFILTER, k.DUPLEX, k.DRILL]:
 			k.grant(item)
+	check(is_equal_approx(k.drill_time(), 1. / 1.09), "Drill speed stacks from the new base time")
 	check(is_equal_approx(k.damage(6), k.DMG[6] * 1.24), "Weapon, global and melee damage add")
 	check(is_equal_approx(k.speed(6), 1.24), "Weapon, global and energy rate add")
 	check(is_equal_approx(k.critical_power(6), k.BASE_CRIT_POWER * 1.15), "Linear crit damage")
@@ -206,8 +336,11 @@ func run():
 	game.start(false, 1437)
 	check_layouts()
 	check_terrain()
+	check_momentum()
 	check_opening()
 	check_harvest()
+	check_moving_harvest()
+	check_shots()
 	check_mining_bonuses()
 	check_stacks()
 	game.free()

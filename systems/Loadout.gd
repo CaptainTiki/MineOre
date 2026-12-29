@@ -79,6 +79,7 @@ const BASE_PICKUP = 12.
 const BASE_CRIT = .095
 const BASE_CRIT_POWER = 1.85
 const BASE_TREE_OXYGEN = 2.
+const BASE_DRILL_TIME = 1.
 const BONUS_COST = 10
 const OVERDRIVE = .05
 const GEAR_KEYS = ["field", "boots", "speed", "armor", "regen", "pickup"]
@@ -277,7 +278,7 @@ func ore_to_bonus(progress):
 
 
 func drill_time():
-	return 5. / (1. + effect(DRILL))
+	return BASE_DRILL_TIME / (1. + effect(DRILL))
 
 
 func tree_oxygen():

@@ -82,6 +82,7 @@ func _ready():
 	guns.killed.connect(on_kill)
 	guns.impact.connect(mark_hit)
 	guns.hit_ground.connect(field.harvest)
+	guns.shot_path.connect(func(a, b): field.shatter_on_path(a, b, kit))
 	guns.shock.connect(kick)
 	guns.cue.connect(audio.cue)
 	swarm.contact.connect(hurt)
@@ -249,9 +250,11 @@ func ahead():
 
 
 func view(dt):
-	var rush = hero.slide > 0. or guns.power_time > 0.
-	var fov = 76. if tall() else 67.
-	cam.fov = lerpf(cam.fov, fov + (6. if rush else 0.), minf(dt * 9., 1.) if dt > 0. else 1.)
+	var base_fov := 76. if tall() else 67.
+	var widen := clampf((hero.horizontal_speed() - hero.WALK) * .5, 0., 11.)
+	if guns.power_time > 0.:
+		widen = maxf(widen, 6.)
+	cam.fov = lerpf(cam.fov, base_fov + widen, 1. - exp(-dt * 9.) if dt > 0. else 1.)
 	cam.rotation = Vector3(
 		pitch, yaw, clampf(-hero.velocity.dot(ahead().cross(Vector3.UP)) * .0019, -.04, .04)
 	)
@@ -536,7 +539,7 @@ func step(dt):
 		die()
 		return
 	guns.tick(dt)
-	field.tick(dt, hero, kit, elapsed)
+	field.tick(dt, hero, kit, elapsed, previous)
 	collect(dt)
 	breathe(dt)
 	fx.tick(dt, land)

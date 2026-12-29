@@ -194,7 +194,10 @@ func flight():
 	for v in g.field.veins:
 		var r = g.hero.position.distance_to(v.p)
 		if r < 27. and v != g.field.active:
-			world_mark(v.p + Vector3.UP * (v.height + .6), "ORE  %dm" % ceili(r), GOLD)
+			var label = "ORE  %dm" % ceili(r)
+			if v.progress > 0.:
+				label += "  %d%%" % clampi(roundi(v.progress * 100.), 1, 99)
+			world_mark(v.p + Vector3.UP * (v.height + .6), label, GOLD)
 	for v in g.field.plants:
 		if g.hero.position.distance_to(v.p) < 16.:
 			world_mark(v.p + Vector3.UP * (v.height + .4), k.tree_label(), ICE)
@@ -248,9 +251,10 @@ func flight():
 		mid("SWARM   /   %d s" % ceili(g.swarm.next_rush - g.elapsed), top + 121, 29, RED, TITLE)
 	if g.field.active:
 		var mining_y = h * .72 if tall else h - 185.
+		var progress = g.field.active.progress
 		backing(w * .5 - 150, mining_y, 300, 62)
-		mid("MINING   /   %d%%" % roundi(100 * g.field.progress), mining_y + 25, 17, GOLD, TYPE)
-		bar(w * .5 - 128, mining_y + 39, 256, 7, g.field.progress, GOLD)
+		mid("MINING   /   %d%%" % mini(99, roundi(100 * progress)), mining_y + 25, 17, GOLD, TYPE)
+		bar(w * .5 - 128, mining_y + 39, 256, 7, progress, GOLD)
 	elif g.field.near_pad(g.hero.position):
 		backing(w * .5 - 208, h * .63, 416, 56)
 		mid(
@@ -258,7 +262,7 @@ func flight():
 		)
 	elif g.elapsed < 13:
 		backing(w * .5 - 279, h - 194, 558, 48)
-		mid("Stay near gold veins to mine. Touch cyan trees for O2.", h - 163, 17, PAPER)
+		mid("Cross gold rings to drill. Touch cyan trees for O2.", h - 163, 17, PAPER)
 	var y = h - 101.
 	backing(26, y, 271, 74)
 	word("+  %d / %d HP" % [ceili(g.hp), ceili(k.maximum())], 45, y + 33, 22)
@@ -506,7 +510,7 @@ func pause_page():
 	header("MINEORE     /     " + ("TEST RANGE" if g.dev else "FIELD MANUAL"), "SHIFT PAUSED", y + 8)
 	var rows = [
 		["WASD  /  MOUSE", "Move and look. Guns fire automatically."],
-		["SHIFT  /  CTRL", "Sprint and slide"],
+		["SHIFT  /  CTRL", "Sprint or slide. Jump to carry speed."],
 		["SPACE  /  SPACE", "Jump and jet jump"],
 		["LMB  /  Q", "Overdrive"],
 		["E", "Deposit ore at the rocket"],
@@ -524,7 +528,7 @@ func pause_page():
 	else:
 		rows.append_array(
 			[
-				["GOLD DIAMOND", "Mine 5–10 ore. Fill the bar for a bonus."],
+				["GOLD DIAMOND", "Drill, slide or land a direct hit for 5–10 ore."],
 				["CYAN CROSS", "Break a tree for %s." % g.kit.tree_label()]
 			]
 		)
