@@ -134,18 +134,12 @@ func bolt(a: Vector3, b: Vector3):
 		last = q
 
 
-# Aim is the horizontal camera heading. Directional guns assist with elevation
-# only inside their firing arc. Nearest guns are independent of that heading.
-func fire(id: int, aim: Vector3):
+# The camera is for navigation. Each weapon selects its own live target.
+func fire(id: int):
 	var from = pilot.position + Vector3.UP * 1.32
 	var radius = kit.reach(id, power_time > 0.)
 	var size = kit.size(id)
-	var cone = -1.
-	if id == 5:
-		cone = .952
-	if id == 6:
-		cone = cos(minf(PI, size))
-	var b = swarm.target(from, radius, [], aim, cone, id == 3)
+	var b = swarm.target(from, radius)
 	if not b:
 		return
 	cd[id] = 1. / kit.rate(id, power_time > 0.)
@@ -210,7 +204,7 @@ func fire(id: int, aim: Vector3):
 			explode(from, radius, raw, MINT, id)
 		5:
 			for i in count:
-				var mark = b if i == 0 else swarm.target(from, radius, seen, aim, cone)
+				var mark = b if i == 0 else swarm.target(from, radius, seen)
 				if not mark:
 					mark = b
 				seen.append(mark)
@@ -241,6 +235,10 @@ func fire(id: int, aim: Vector3):
 				hit_ground.emit(mark.center(), size + 1.)
 			shock.emit(.11)
 		6:
+			var aim = Vector3(p.x - from.x, 0., p.z - from.z).normalized()
+			if aim.is_zero_approx():
+				aim = Vector3.FORWARD
+			var cone = cos(minf(PI, size))
 			var last = muzzle
 			for i in 17:
 				var arc = minf(size, PI)
@@ -255,13 +253,14 @@ func fire(id: int, aim: Vector3):
 				if d.length() > radius:
 					continue
 				d.y = 0.
-				if d.normalized().dot(aim) >= cone:
+				if other == b or d.normalized().dot(aim) >= cone:
 					hit(other, raw, id)
 			hit_ground.emit(from + aim * radius * .55, radius * .57)
 
 
 func orbit(dt):
 	var p = pilot.position
+	var hub = p + Vector3.UP * 1.26
 	var radius = kit.reach(7, power_time > 0.)
 	var size = kit.size(7)
 	var speed = kit.rate(7, power_time > 0.)
@@ -276,19 +275,24 @@ func orbit(dt):
 		var at = land.ground(p + d * radius) + Vector3.UP * .94
 		var tr = Basis(Vector3.UP, -spin * 6.) * Basis(Vector3.RIGHT, .18)
 		saws.set_instance_transform(i, Transform3D(tr.scaled(Vector3.ONE * size), at))
-		fx.beam(p + Vector3.UP * 1.26, at, GOLD, .033, .058)
+		fx.beam(hub, at, GOLD, .033, .058)
 		hit_ground.emit(at, size)
 		for b in swarm.bugs:
 			if b.hp <= 0. or b.saw_cooldown > 0.:
 				continue
-			var delta = b.center() - at
-			if delta.length_squared() < pow(size + .62 * b.size + radius * speed * dt, 2.):
+			# A crawler can cross the orbit before a second blade reaches it.
+			# The connecting beam cuts too, with the same per-bug cooldown.
+			var center = b.center()
+			var on_beam = Geometry3D.get_closest_point_to_segment(center, hub, at)
+			var blade_reach = size + .62 * b.size + radius * speed * dt
+			if (center.distance_squared_to(at) < blade_reach * blade_reach
+					or center.distance_squared_to(on_beam) < (.62 * b.size + .14) ** 2):
 				hit(b, kit.damage(7), 7)
 				b.saw_cooldown = .31 / speed
 				cue.emit("Sweep")
 
 
-func tick(dt, aim):
+func tick(dt):
 	recovery = maxf(0., recovery - dt)
 	stats.od_seconds += minf(dt, power_time)
 	power_time = maxf(0., power_time - dt)
@@ -298,7 +302,7 @@ func tick(dt, aim):
 			continue
 		cd[id] -= dt
 		if cd[id] <= 0.:
-			fire(id, aim)
+			fire(id)
 	for i in range(rockets.size() - 1, -1, -1):
 		var m = rockets[i]
 		m[3] += dt

@@ -3,8 +3,12 @@ signal contact(damage: float)
 signal surge(count: int)
 const LIMIT = 320
 const BLOOD = ["adff31", "31e9ff", "ff7331"]
-const HEALTH = [26., 40., 178.]
-const SPEED = [4.5, 9.1, 4.8]
+const HEALTH = [32., 44., 178.]
+const SPEED = [7.2, 10.6, 5.6]
+const CONTACT_DAMAGE = [9., 12., 21.]
+const RAMP_SECONDS = 600.
+const OPEN_RATE = 1.6
+const END_RATE = 16.
 const FIRST_RUSH = 480.
 const PERIOD = 120.
 
@@ -13,9 +17,9 @@ class Bug:
 	var p = Vector3.ZERO
 	var kind = 0
 	var size = 1.
-	var hp = 28.
-	var peak = 28.
-	var speed = 3.
+	var hp = 0.
+	var peak = 0.
+	var speed = 0.
 	var flash = 0.
 	var phase = 0.
 	var wait = 0.
@@ -90,18 +94,24 @@ func add(p: Vector3, kind: int, land):
 
 
 func opening(land, hero):
-	for p in [Vector3(-4, 0, -8), Vector3(6, 0, -11), Vector3(-2, 0, -17), Vector3(2, 0, -23)]:
+	var pack = [
+		Vector3(-4, 0, -8), Vector3(6, 0, -11), Vector3(-2, 0, -17),
+		Vector3(7, 0, -21), Vector3(-9, 0, -25)
+	]
+	for p in pack:
 		add(hero + p, 0, land)
 
 
-# Integral of 0.50 + 0.005t. Schedule is independent of frame rate, oxygen,
-# damage, loot rolls, player level, equipped items and the number killed.
+# Integral of the quadratic ramp. Keep arrivals clock-driven, even on a
+# frame hitch, with a sustained supply for strong builds after minute ten.
 static func due(at: float) -> int:
-	return floori(.5 * at + .0025 * at * at + .000001)
+	var t = minf(at, RAMP_SECONDS)
+	var ramp = (END_RATE - OPEN_RATE) * t * (t / RAMP_SECONDS) ** 2 / 3.
+	return floori(OPEN_RATE * t + ramp + END_RATE * (at - t) + .000001)
 
 
 static func rate(at: float) -> float:
-	return .5 + .005 * at
+	return lerpf(OPEN_RATE, END_RATE, minf(at / RAMP_SECONDS, 1.) ** 2)
 
 
 static func species(i: int) -> int:
@@ -110,7 +120,8 @@ static func species(i: int) -> int:
 	var slot = (i * 37) % 100
 	if i <= due(240.):
 		return 1 if slot < 24 else 0
-	var heavy = 14 if i <= due(360.) else (23 if i <= due(480.) else (33 if i <= due(600.) else 41))
+	# Absolute charger numbers keep increasing as the arrival rate ramps.
+	var heavy = 8 if i <= due(360.) else 12
 	return 2 if slot < heavy else (1 if slot < heavy + 27 else 0)
 
 
@@ -194,7 +205,7 @@ func tick(dt: float, land, hero: Vector3, forward: Vector3, fx):
 			b.p.y += lerpf(.7, b.air, smoothstep(1., 10., dist)) + .39 * sin(5. * t + j)
 		b.heading = atan2(-dir.x, -dir.z)
 		if dist < b.size * .81 + .68 and absf(hero.y + .93 - b.center().y) < .81 + b.size * .62:
-			contact.emit([6., 9., 19.][b.kind])
+			contact.emit(CONTACT_DAMAGE[b.kind])
 
 
 func render(camera):
@@ -219,30 +230,14 @@ func render(camera):
 		groups[k].visible_instance_count = counts[k]
 
 
-func target(
-	p: Vector3,
-	reach: float,
-	skip: Array = [],
-	direction := Vector3.ZERO,
-	min_dot := -1.,
-	random_pick := false
-):
+func target(p: Vector3, reach: float, skip: Array = []):
 	var best = null
 	var nearest = INF
-	var candidates = []
 	for b in bugs:
 		if b.hp <= 0. or skip.has(b):
 			continue
-		var d = b.center() - p
-		var dist = d.length_squared()
-		if dist > reach * reach:
-			continue
-		d.y = 0.
-		if min_dot > -1. and d.normalized().dot(direction) < min_dot:
-			continue
-		if random_pick:
-			candidates.append(b)
-		elif dist < nearest:
+		var dist = b.center().distance_squared_to(p)
+		if dist <= reach * reach and dist < nearest:
 			nearest = dist
 			best = b
-	return candidates.pick_random() if not candidates.is_empty() else best
+	return best

@@ -31,16 +31,16 @@ const TAGS = [
 	"Melee + Energy",
 	"Melee"
 ]
-const AIM = ["Nearest", "Nearest", "Nearest", "Random", "Self", "Directional", "Directional", "Orbit"]
+const AIM = ["Nearest", "Nearest", "Nearest", "Nearest", "Self", "Nearest", "Nearest", "Orbit"]
 const DESC = [
 	"Fires darts at nearby targets.",
 	"Fires two homing rockets.",
 	"Chains through four bugs.",
 	"Calls down an orbital beam.",
 	"Slams the ground around you.",
-	"Pierces a line in front of you.",
-	"Sweeps a wide arc ahead.",
-	"Spins two saws around you.",
+	"Pierces bugs in a line.",
+	"Sweeps an arc at the closest bug.",
+	"Spins two saws on cutting beams.",
 	"Extends range and blast radius.",
 	"Run faster and jump higher.",
 	"Speeds up every weapon.",
@@ -67,15 +67,17 @@ const COLORS = [
 const TIER = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY"]
 const TINT = ["dfe9fb", "7cf4ad", "5abaff", "ee86ff", "ffc74e"]
 const MULT = [1., 1.1, 1.25, 1.5, 2.]
-const DMG = [16., 45., 31., 134., 53., 75., 58., 44.]
+# Two ordinary hits against an opening crawler. Coverage and cadence
+# distinguish the starters before damage, crits and extra projectiles stack.
+const DMG = [16., 17., 17., 25., 21., 23., 19., 18.]
 const REACH = [11., 18., 12., 24., 6.4, 23., 7.6, 4.3]
 const AREA = [.13, 4.53, 5.55, 5.9, 6.4, .67, 1.21, 1.12]
-const DELAY = [.315, 2.55, 1.55, 3.7, 1.6, 1.05, .78, 1.55]
+const DELAY = [.315, 1.32, .83, 1.13, .83, .49, .57, 1.15]
 const COUNT = [1, 2, 4, 1, 1, 1, 1, 2]
 const GEAR_KEYS = ["field", "boots", "speed", "armor", "regen", "pickup"]
 const STEP = {
-	"damage": .16,
-	"speed": .13,
+	"damage": .32,
+	"speed": .18,
 	"range": .17,
 	"crit": .045,
 	"power": .36,
@@ -122,7 +124,8 @@ enum {
 	BOUNTY,
 	EYE,
 	NOVA,
-	FRACTURE
+	FRACTURE,
+	BIOFILTER
 }
 const ITEMS = [
 	["Company ammo", "+10% damage to every weapon.", 0],
@@ -144,9 +147,10 @@ const ITEMS = [
 	["Siphon", "Every kill restores 0.5 HP.", 3],
 	["Eagle eye", "+15 points of critical chance.", 1],
 	["Supernova", "Every 12 kills trigger a nova.", 4],
-	["Severance", "Double damage on critical hits.", 4]
+	["Severance", "Double damage on critical hits.", 4],
+	["Biofilter", "+10 seconds of O2 from each tree.", 2]
 ]
-const TYPES = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 17], [9, 10, 11, 14, 15], [12, 13, 16], [18, 19]]
+const TYPES = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 17], [9, 10, 11, 14, 15, BIOFILTER], [12, 13, 16], [18, 19]]
 var weapons = {0: 1}
 var mods = {}
 var bonus = {}
@@ -258,7 +262,11 @@ func ore_yield():
 
 
 func drill_time():
-	return 2.15 / (1. + .25 * stacks(DRILL))
+	return 5. / (1. + .25 * stacks(DRILL))
+
+
+func tree_oxygen():
+	return 2. + 10. * stacks(BIOFILTER)
 
 
 func track_kill():

@@ -1,7 +1,7 @@
 extends Node3D
 
 signal ore_collected(value: int)
-signal oxygen_collected(seconds: float)
+signal tree_harvested
 signal discovered
 signal cue(key: String, pitch: float)
 signal drill_stopped
@@ -13,7 +13,12 @@ const START = Vector3(0, 0, 38)
 const MINE_RANGE = 4.6
 const DEPOSIT_RANGE = 7.6
 const SCANNER = 52.
-const OXYGEN = 12.
+const VEIN_COUNT = 10
+const TREE_COUNT = 24
+const VEIN_GAP = 52.
+const TREE_GAP = 22.
+const ORE_PER_VEIN = 10
+const SCATTER_RADIUS = 132.
 var rng = RandomNumberGenerator.new()
 var veins = []
 var plants = []
@@ -52,7 +57,7 @@ func clear():
 	visible = false
 
 
-func place(seed_value, terrain, effects):
+func place(seed_value, terrain, effects, pilot_height: float):
 	clear()
 	visible = true
 	land = terrain
@@ -71,45 +76,65 @@ func place(seed_value, terrain, effects):
 	for p in panels:
 		p.rotation = Vector3.ZERO
 		p.position = Vector3(0, .31, 1.05)
-	var locations = [START, pad]
-	for p in [Vector3(1.2, 0, 28.), Vector3(-2., 0, 11.), Vector3(12., 0, 4.)]:
-		make_resource(p, false)
-		locations.append(p)
-	for p in [Vector3(-7., 0, 24.), Vector3(7., 0, 16.)]:
-		make_resource(p, true)
-		locations.append(p)
-	# Deposit yield is fixed at map creation, never rolled while approaching it.
-	for j in 135:
-		var organic = j >= 63
-		for attempt in 80:
-			var p = Vector3.RIGHT.rotated(Vector3.UP, rng.randf() * TAU) * sqrt(rng.randf()) * 132.
-			var valid = true
-			for other in locations:
-				if p.distance_squared_to(other) < (64. if organic else 196.):
-					valid = false
-					break
-			if valid:
-				locations.append(p)
-				make_resource(p, organic)
-				break
+	# One find in sight on landing. The rest require leaving the drop zone.
+	var forward = Vector3.FORWARD.rotated(Vector3.UP, rng.randf_range(-.36, .36))
+	var first = START + forward * rng.randf_range(22., 26.)
+	var deposits = [first]
+	deposits.append_array(scatter(VEIN_COUNT - 1, VEIN_GAP, [START, first]))
+	for p in deposits:
+		make_resource(p, ORE, $Veins, veins, rng.randf_range(.89, 1.18))
+	for p in scatter(TREE_COUNT, TREE_GAP, deposits + [START]):
+		var height = pilot_height * rng.randf_range(1.5, 2.)
+		# The roots are buried. Scale from the ground to the top of the crown.
+		make_resource(p, BIO, $Plants, plants, height / BIO.get_aabb().end.y)
 
 
-func make_resource(p, organic):
+func scatter(count: int, gap: float, excluded: Array) -> Array:
+	# Rotate a triangular grid and jitter each point. Even two points shifted
+	# directly towards each other still have the requested gap between them.
+	const JITTER = 4.5
+	var stride = gap + 2. * JITTER
+	var angle = rng.randf() * TAU
+	var candidates = []
+	var pad_center = Vector3(pad.x, 0., pad.z)
+	var rows = ceili(SCATTER_RADIUS / (stride * sqrt(.75)))
+	for row in range(-rows, rows + 1):
+		for col in range(-rows, rows + 1):
+			var p = Vector3(col + .5 * (row & 1), 0., row * sqrt(.75)) * stride
+			p = p.rotated(Vector3.UP, angle)
+			p += Vector3.RIGHT.rotated(Vector3.UP, rng.randf() * TAU) * rng.randf_range(0., JITTER)
+			if p.length() > SCATTER_RADIUS or p.distance_to(pad_center) < TREE_GAP:
+				continue
+			if excluded.any(func(other): return p.distance_to(other) < gap):
+				continue
+			candidates.append(p)
+	var result = []
+	assert(candidates.size() >= count, "Resource budget exceeds available space")
+	for i in mini(count, candidates.size()):
+		result.append(candidates.pop_at(rng.randi_range(0, candidates.size() - 1)))
+	return result
+
+
+func make_resource(p, mesh, parent, records, scale_y):
 	var instance = MeshInstance3D.new()
-	instance.mesh = BIO if organic else ORE
-	var parent = $Plants if organic else $Veins
+	instance.mesh = mesh
 	parent.add_child(instance)
 	instance.position = land.ground(p)
 	instance.rotation.y = rng.randf() * TAU
-	var size = rng.randf_range(.79, 1.18)
-	instance.scale = Vector3.ONE * size
-	var rec = {
-		"p": instance.position, "mesh": instance, "yield_ore": rng.randi_range(5, 10), "base": size
-	}
-	if organic:
-		plants.append(rec)
-	else:
-		veins.append(rec)
+	var width = rng.randf_range(.86, 1.04) if mesh == BIO else scale_y
+	instance.scale = Vector3(width, scale_y, width)
+	var record = {"p": instance.position, "mesh": instance, "height": mesh.get_aabb().end.y * scale_y}
+	if mesh == ORE:
+		record.ring = mining_ring(p)
+	records.append(record)
+
+
+func mining_ring(center: Vector3) -> PackedVector3Array:
+	var ring = PackedVector3Array()
+	for i in 40:
+		var offset = Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 40.) * MINE_RANGE
+		ring.append(land.ground(center + offset) + Vector3.UP * .12)
+	return ring
 
 
 func near_pad(p):
@@ -126,7 +151,7 @@ func harvest(p, r):
 		biocount += 1
 		fx.burst(q, MINT, 22, 5.)
 		fx.pulse(q, MINT, 3.)
-		oxygen_collected.emit(OXYGEN)
+		tree_harvested.emit()
 
 
 func break_vein(v, amount):
@@ -183,9 +208,11 @@ func tick(dt, hero, kit, t):
 	var candidate = null
 	var best = MINE_RANGE
 	for v in veins:
-		var dist = v.p.distance_to(p)
+		# The ground ring marks the full mining zone, including during a dodge or jump.
+		var dist = Vector2(v.p.x - p.x, v.p.z - p.z).length()
 		if dist < 15.:
-			fx.circle(v.p + Vector3.UP * .19, AMBER, 1.38)
+			for i in v.ring.size():
+				fx.beam(v.ring[i - 1], v.ring[i], AMBER, .06, dt)
 		if dist < best:
 			candidate = v
 			best = dist
@@ -205,7 +232,7 @@ func tick(dt, hero, kit, t):
 		fx.circle(q, MINT, 1.4 - progress * 1.19)
 		fx.burst(q, AMBER, 2, 2. + 3. * progress)
 		if progress >= 1.:
-			break_vein(active, active.yield_ore + kit.ore_yield())
+			break_vein(active, ORE_PER_VEIN + kit.ore_yield())
 
 
 func fall(t, hero, cam):

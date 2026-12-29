@@ -2,6 +2,8 @@ extends Node3D
 const Kit = preload("res://systems/Loadout.gd")
 const Stats = preload("res://systems/RunStats.gd")
 const AIR = 900.
+const XP_PER_BUG = [4., 6., 11.]
+const FIRST_LEVEL_XP = 5 * XP_PER_BUG[0]
 const LANDING = 3.5
 const PROFILE = "user://shift.cfg"
 enum { TITLE, DROP, PLAY, PICK, ROLL, DEPOSIT, PAUSE, REPORT, LAUNCH, RECOVER, RESULT }
@@ -24,7 +26,7 @@ var leap = false
 var crouch = false
 var level = 1
 var xp = 0.
-var needed = 18.
+var needed = FIRST_LEVEL_XP
 var kills = 0
 var ore = 0
 var progress = 0
@@ -83,7 +85,7 @@ func _ready():
 	swarm.contact.connect(hurt)
 	swarm.surge.connect(surge)
 	field.ore_collected.connect(credit)
-	field.oxygen_collected.connect(oxygen)
+	field.tree_harvested.connect(oxygen)
 	field.cue.connect(audio.cue)
 	field.drill_stopped.connect(audio.stop_drill)
 	field.discovered.connect(found)
@@ -190,7 +192,7 @@ func start(lab := false, custom_seed := -1):
 	leap = false
 	level = 1
 	xp = 0.
-	needed = 18.
+	needed = FIRST_LEVEL_XP
 	next_draft = 0.
 	ore = 0
 	progress = 0
@@ -212,7 +214,7 @@ func start(lab := false, custom_seed := -1):
 	guns.reset(self)
 	fx.clear()
 	land.build(0, seed_value)
-	field.place(seed_value, land, fx)
+	field.place(seed_value, land, fx, hero.standing_height())
 	hero.place(field.START)
 	hero.body.get_node("LifePack").show()
 	hero.hide()
@@ -279,7 +281,8 @@ func credit(n):
 	progress += n
 
 
-func oxygen(seconds):
+func oxygen():
+	var seconds = kit.tree_oxygen()
 	air += seconds
 	stats.air_gained += seconds
 	deficit = 0.
@@ -305,7 +308,7 @@ func breathe(dt):
 	var shortage = dt - supplied
 	if air <= 0. and shortage > 0.:
 		if deficit == 0.:
-			pop("OXYGEN EMPTY    /    Find a cyan bulb", 3.)
+			pop("OXYGEN EMPTY    /    Find a cyan tree", 3.)
 		deficit += shortage
 	heal(kit.regen() * dt - oxygen_drain() * shortage)
 
@@ -331,7 +334,7 @@ func on_kill(b, explosive):
 		heal(kit.stacks(kit.BATTERY) * 1.5)
 		stats.from_battery += hp - was
 	heal(kit.stacks(kit.BOUNTY) * .5)
-	crystals.append([b.center(), [4., 6., 11.][b.kind], 0.])
+	crystals.append([b.center(), XP_PER_BUG[b.kind], 0.])
 	if crystals.size() > 490:
 		crystals.pop_front()
 
@@ -520,7 +523,7 @@ func step(dt):
 	if hp <= 0.:
 		die()
 		return
-	guns.tick(dt, ahead())
+	guns.tick(dt)
 	field.tick(dt, hero, kit, elapsed)
 	collect(dt)
 	breathe(dt)

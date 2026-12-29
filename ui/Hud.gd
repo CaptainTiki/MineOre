@@ -194,10 +194,10 @@ func flight():
 	for v in g.field.veins:
 		var r = g.hero.position.distance_to(v.p)
 		if r < 27. and v != g.field.active:
-			world_mark(v.p + Vector3.UP * (3.35 * v.base), "ORE  %dm" % ceili(r), GOLD)
+			world_mark(v.p + Vector3.UP * (v.height + .6), "ORE  %dm" % ceili(r), GOLD)
 	for v in g.field.plants:
 		if g.hero.position.distance_to(v.p) < 16.:
-			world_mark(v.p + Vector3.UP * (3.04 * v.base), "+12s O2", ICE)
+			world_mark(v.p + Vector3.UP * (v.height + .4), "+%ds O2" % k.tree_oxygen(), ICE)
 	if g.field.found or g.ready_hint:
 		var d = g.field.pad - g.hero.position
 		if d.length() > g.field.DEPOSIT_RANGE:
@@ -221,8 +221,12 @@ func flight():
 	backing(26, 134, 271, 78)
 	glyph(0, Vector2(53, 162), 11, GOLD)
 	word("%d ORE" % g.ore, 74, 173, 32, GOLD, TITLE)
-	word("%d / %d" % [g.progress, k.threshold()], 277, 170, 17, SUB, TYPE, 2)
-	bar(46, 189, 230, 7, float(g.progress) / k.threshold(), GOLD)
+	if g.field.veins.is_empty() and g.field.shards.is_empty():
+		word("ALL MINED", 277, 170, 16, GOLD, TYPE, 2)
+		bar(46, 189, 230, 7, 1., GOLD)
+	else:
+		word("%d / %d" % [g.progress, k.threshold()], 277, 170, 17, SUB, TYPE, 2)
+		bar(46, 189, 230, 7, float(g.progress) / k.threshold(), GOLD)
 	if g.dev:
 		word("TEST RANGE", 45, 240, 17, GOLD, TYPE)
 	if not tall:
@@ -241,14 +245,11 @@ func flight():
 		mid(g.toast, top + 78, 17, PAPER, TYPE)
 	if g.swarm.next_rush - g.elapsed < 10.:
 		mid("SWARM   /   %d s" % ceili(g.swarm.next_rush - g.elapsed), top + 121, 29, RED, TITLE)
-	var center = Vector2(w * .5, h * .5)
-	for i in 4:
-		var d = Vector2.from_angle(i * PI * .5)
-		draw_line(center + d * 5., center + d * 10., Color(PAPER, .7), 2.)
 	if g.field.active:
-		backing(w * .5 - 150, h * .64, 300, 62)
-		mid("MINING   /   %d%%" % roundi(100 * g.field.progress), h * .64 + 25, 17, GOLD, TYPE)
-		bar(w * .5 - 128, h * .64 + 39, 256, 7, g.field.progress, GOLD)
+		var mining_y = h * .72 if tall else h - 185.
+		backing(w * .5 - 150, mining_y, 300, 62)
+		mid("MINING   /   %d%%" % roundi(100 * g.field.progress), mining_y + 25, 17, GOLD, TYPE)
+		bar(w * .5 - 128, mining_y + 39, 256, 7, g.field.progress, GOLD)
 	elif g.field.near_pad(g.hero.position):
 		backing(w * .5 - 208, h * .63, 416, 56)
 		mid(
@@ -256,7 +257,7 @@ func flight():
 		)
 	elif g.elapsed < 13:
 		backing(w * .5 - 279, h - 194, 558, 48)
-		mid("Stay near gold veins to mine. Touch cyan bulbs for O2.", h - 163, 17, PAPER)
+		mid("Stay near gold veins to mine. Touch cyan trees for O2.", h - 163, 17, PAPER)
 	var y = h - 101.
 	backing(26, y, 271, 74)
 	word("+  %d / %d HP" % [ceili(g.hp), ceili(k.maximum())], 45, y + 33, 22)
@@ -522,8 +523,8 @@ func pause_page():
 	else:
 		rows.append_array(
 			[
-				["GOLD DIAMOND", "Stand near a vein. Keep all the ore."],
-				["CYAN CROSS", "Break a bulb to recover oxygen."]
+				["GOLD DIAMOND", "Mine a vein for ore and a bonus."],
+				["CYAN CROSS", "Break a tree for +%ds O2." % g.kit.tree_oxygen()]
 			]
 		)
 	for i in rows.size():
@@ -539,15 +540,12 @@ func deposit():
 	var y = h * .5 - 180
 	header("OUTBOUND FREIGHT   /   GLASS PRAIRIE", "SHIP %d ORE?" % game.ore, y)
 	mid("Loading your pack ends this shift.", y + 139, 23)
-	mid(
-		"%d more ore to your next bonus." % maxi(0, game.kit.threshold() - game.progress),
-		y + 179,
-		18,
-		GOLD,
-		TYPE
-	)
+	var all_mined = game.field.veins.is_empty()
+	var remaining = maxi(0, game.kit.threshold() - game.progress)
+	mid("All veins mined." if all_mined else "%d more ore to your next bonus." % remaining,
+			y + 179, 18, GOLD, TYPE)
 	button("ship", w * .5 - 229, y + 226, 458, 61, "Load and launch", "E", true)
-	button("stay", w * .5 - 229, y + 298, 458, 57, "Keep mining", "ESC")
+	button("stay", w * .5 - 229, y + 298, 458, 57, "Stay on site" if all_mined else "Keep mining", "ESC")
 
 
 func summary():

@@ -36,6 +36,11 @@ func _ready():
 		rigs.append(body.get_node("Rig" + str(i)))
 
 
+func standing_height() -> float:
+	var helmet = $Body/Helmet
+	return helmet.position.y + helmet.get_aabb().end.y
+
+
 func fit(weapons: Dictionary):
 	slots.clear()
 	for item in rigs:
