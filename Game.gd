@@ -5,6 +5,7 @@ const AIR = 900.
 const XP_PER_BUG = [4., 6., 11.]
 const FIRST_LEVEL_XP = 5 * XP_PER_BUG[0]
 const LANDING = 3.5
+const PREVIEW_SEED = 1437
 const PROFILE = "user://shift.cfg"
 enum { TITLE, DROP, PLAY, PICK, ROLL, DEPOSIT, PAUSE, REPORT, LAUNCH, RECOVER, RESULT }
 var state = TITLE
@@ -21,6 +22,7 @@ var invuln = 0.
 var pain = 0.
 var shake = 0.
 var pitch = -.217
+var camera_distance = 0.
 var yaw = 0.
 var leap = false
 var crouch = false
@@ -146,7 +148,7 @@ func home():
 	fx.clear()
 	swarm.clear()
 	guns.reset(self)
-	land.build(0, 1437)
+	land.build(0, PREVIEW_SEED)
 	hero.show()
 	hero.body.get_node("LifePack").show()
 	hero.place(field.START)
@@ -213,8 +215,12 @@ func start(lab := false, custom_seed := -1):
 	swarm.clear()
 	guns.reset(self)
 	fx.clear()
-	land.build(0, seed_value)
-	field.place(seed_value, land, fx, hero.standing_height())
+	# Overlapping ridges can isolate a whole sector. Deterministically
+	# retry the layout, with the tested title map as the final fallback.
+	for layout in [seed_value, seed_value + 1, seed_value + 2, PREVIEW_SEED]:
+		land.build(0, layout)
+		if field.place(layout, land, fx, hero.standing_height()):
+			break
 	hero.place(field.START)
 	hero.body.get_node("LifePack").show()
 	hero.hide()
@@ -249,11 +255,16 @@ func view(dt):
 	cam.rotation = Vector3(
 		pitch, yaw, clampf(-hero.velocity.dot(ahead().cross(Vector3.UP)) * .0019, -.04, .04)
 	)
-	cam.position = hero.position + Vector3.UP * 2.57 + cam.basis.z * (7.1 if tall() else 6.45)
-	cam.position.y = maxf(cam.position.y, land.floor_at(cam.position.x, cam.position.z) + .68)
+	var anchor = hero.position + Vector3.UP * 2.57
+	var offset = cam.basis.z * (7.1 if tall() else 6.45)
 	if shake > 0.:
 		shake = maxf(0., shake - dt * .86)
-		cam.position += Vector3(randf_range(-.28, .28), randf_range(-.28, .28), 0.) * shake
+		offset += Vector3(randf_range(-.28, .28), randf_range(-.28, .28), 0.) * shake
+	# Retract immediately at a cliff and ease back out once it clears.
+	var safe = land.camera_point(anchor, anchor + offset)
+	var distance = anchor.distance_to(safe)
+	camera_distance = minf(distance, camera_distance + 16. * dt) if dt > 0. else distance
+	cam.position = anchor.move_toward(safe, camera_distance)
 
 
 func kick(force):

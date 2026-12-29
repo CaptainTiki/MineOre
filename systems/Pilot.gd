@@ -85,6 +85,65 @@ func place(p: Vector3):
 		arm.rotation = Vector3.ZERO
 
 
+# Where two steep faces meet, slide down their common edge. If there is
+# no steep descent left underfoot, the pilot can stand in the trough.
+func _crease_exit(terrain, flat: Vector2, radius: float) -> Vector2:
+	var dest := flat
+	var lowest: float = terrain.floor_at(flat.x, flat.y) - radius * terrain.MAX_SLOPE
+	for k in 8:
+		var dir := Vector2.from_angle(k * PI / 4.)
+		var p := (flat + dir * radius).limit_length(terrain.RADIUS)
+		var h: float = terrain.floor_at(p.x, p.y)
+		if h < lowest:
+			dest = p
+			lowest = h
+	return dest
+
+
+func _traverse(dt: float, terrain):
+	var flat := Vector2(position.x, position.z)
+	var speed := Vector2(velocity.x, velocity.z)
+	var y := position.y
+	var limit: float = terrain.MAX_SLOPE
+	# Short steps keep a fast slide or a low frame rate from skipping a cliff face.
+	var steps := maxi(1, ceili(velocity.length() * dt / .35))
+	var step_time := dt / steps
+	for i in steps:
+		var dest := (flat + speed * step_time).limit_length(terrain.RADIUS)
+		var falling_y: float = y + velocity.y * step_time
+		var floor_y: float = terrain.floor_at(dest.x, dest.y)
+		var slope: Vector2 = terrain.gradient_at(dest.x, dest.y)
+		if floor_y > falling_y and slope.length_squared() > limit * limit:
+			# Resolve penetration horizontally. Keep tangential momentum and let
+			# gravity slide the pilot down the rock without recharging the jets.
+			if speed.dot(slope) > 0.:
+				speed = speed.slide(slope.normalized())
+			var push := slope * ((floor_y - falling_y + .01) / slope.length_squared())
+			dest -= push.limit_length(.48)
+			dest = dest.limit_length(terrain.RADIUS)
+			floor_y = terrain.floor_at(dest.x, dest.y)
+			slope = terrain.gradient_at(dest.x, dest.y)
+			if floor_y > falling_y and slope.length_squared() > limit * limit and velocity.y < 0.:
+				dest = _crease_exit(terrain, flat, minf(.35, y - falling_y + .04))
+				floor_y = terrain.floor_at(dest.x, dest.y)
+				slope = Vector2.ZERO if dest == flat else terrain.gradient_at(dest.x, dest.y)
+		# At a triangle seam the correction can hit a second face.
+		if floor_y > maxf(falling_y, y + limit * flat.distance_to(dest) + .0001):
+			dest = flat
+			floor_y = terrain.floor_at(flat.x, flat.y)
+			slope = terrain.gradient_at(flat.x, flat.y)
+		grounded = slope.length_squared() <= limit * limit and (
+			falling_y <= floor_y or (grounded and falling_y < floor_y + .46)
+		)
+		if grounded:
+			velocity.y = 0.
+		y = floor_y if grounded else maxf(falling_y, floor_y)
+		flat = dest
+	position = Vector3(flat.x, y, flat.y)
+	velocity.x = speed.x
+	velocity.z = speed.y
+
+
 func move(
 	dt: float, terrain, move_dir: Vector3, sprint: bool, leap: bool, crouch: bool, boosters: float, fx
 ):
@@ -119,16 +178,8 @@ func move(
 	velocity.x = v.x
 	velocity.z = v.z
 	velocity.y = maxf(-36., velocity.y - dt * 26.)
-	position += velocity * dt
-	var flat = Vector2(position.x, position.z).limit_length(terrain.RADIUS)
-	position.x = flat.x
-	position.z = flat.y
-	var h = terrain.floor_at(position.x, position.z)
-	grounded = position.y <= h or (grounded and position.y < h + .46)
-	if grounded:
-		position.y = h
-		velocity.y = 0.
-	var sp = v.length()
+	_traverse(dt, terrain)
+	var sp = Vector2(velocity.x, velocity.z).length()
 	var active = clampf(sp / 9., 0., 1.)
 	step += dt * maxf(6., sp * 1.27)
 	var duck = slide > 0. and grounded

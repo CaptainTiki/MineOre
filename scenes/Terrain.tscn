@@ -40,5 +40,5 @@ shadow_enabled=true
 directional_shadow_max_distance=69.0
 directional_shadow_fade_start=0.72
 [node name="Ground" type="MeshInstance3D" parent="."]
-cast_shadow=0
+cast_shadow=2
 

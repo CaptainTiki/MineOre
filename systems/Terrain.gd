@@ -3,6 +3,9 @@ extends Node3D
 const RADIUS = 139.0
 const STEP = 2.5
 const WIDTH = 161
+const HALF = (WIDTH - 1) / 2
+const MAX_SLOPE = .82
+const LANDING = Vector2(0, 38)
 const PALETTES = [
 	# zenith, dusk, mist, planet, basalt, gravel, glints, key, fill
 	["0c0b31", "713f92", "ffa98b", "fb834d", "232047", "827398", "5fffe0", "ffd0a8", "a5b5ff"],
@@ -10,11 +13,84 @@ const PALETTES = [
 	["051636", "3266ba", "9ae7ff", "79f4ff", "183957", "9dd7ef", "37d5ff", "c4fbff", "a8adfa"],
 	["100727", "63178f", "ec65b1", "af7cff", "271839", "744886", "f45af0", "ff99c9", "9f9dff"]
 ]
-var heights = PackedFloat32Array()
+var heights := PackedFloat32Array()
 var rng = RandomNumberGenerator.new()
 var noise = FastNoiseLite.new()
 var region = 0
 var surfaces = []
+var mesas = []
+var tree_sites: Array[Vector3] = []
+var ore_sites: Array[Vector3] = []
+var pad_sites: Array[Vector3] = []
+
+
+# Each mesa has a broad walkable cap, a broken rim and a ramp cut into
+# one flank. The crossing ahead of the pod has a second ramp on its far side.
+class Mesa:
+	var center: Vector2
+	var axis: Vector2
+	var extent: Vector2
+	var height: float
+	var paired: bool
+	var direction := 1.
+
+	func _init(at: Vector2, angle: float, size: Vector2, rise: float, crossing := false):
+		center = at
+		axis = Vector2.from_angle(angle)
+		extent = size
+		height = rise
+		paired = crossing
+
+	func sample(p: Vector2, erosion: float) -> float:
+		var delta := p - center
+		var q := Vector2(axis.dot(delta) * direction, axis.cross(delta))
+		var edge := extent - q.abs()
+		var rim := minf(minf(edge.x, edge.y), (edge.x + edge.y - 11.) * .71) + erosion
+		if rim < -2.:
+			return 0.
+		var top := height * clampf(.5 + rim / 4., 0., 1.)
+		# Leave a strip of tall rock along one side of the incline. Recess
+		# the foot inside the rim so it always meets the valley floor.
+		top = minf(top, ramp(q))
+		if paired:
+			top = minf(top, ramp(-q))
+		return top
+
+	func ramp(q: Vector2) -> float:
+		return maxf(0., (extent.x - 8. - q.x) * .47 + maxf(-q.y, 0.) * 3.2)
+
+
+func lay_out_mesas():
+	mesas.clear()
+	var tilt := rng.randf_range(-.21, .21)
+	var crossing := Mesa.new(Vector2(0, -24), tilt,
+		Vector2(rng.randf_range(57., 66.), 22.), rng.randf_range(17., 21.), true)
+	crossing.direction = 1. if rng.seed % 2 else -1.
+	mesas.append(crossing)
+	# Leave passes between the outer highlands. Vary their orientation,
+	# elevations and ramp directions independently on each shift.
+	var phase := rng.randf_range(-.38, .38)
+	for i in 7:
+		var angle := TAU * i / 7. + phase + rng.randf_range(-.09, .09)
+		var at := Vector2.from_angle(angle) * rng.randf_range(94., 105.)
+		var heading := angle + PI / 2. + rng.randf_range(-.46, .46)
+		if rng.randf() < .5:
+			heading += PI
+		var size := Vector2(rng.randf_range(33., 42.), rng.randf_range(19., 27.))
+		mesas.append(Mesa.new(at, heading, size, rng.randf_range(11., 19.), size.x > 39.))
+	# A lower spur overlooks the approach opposite the first ramp.
+	var shoulder := Vector2(-crossing.direction * rng.randf_range(37., 45.), 26.)
+	mesas.append(Mesa.new(crossing.center + shoulder.rotated(tilt), tilt + PI * .5,
+		Vector2(24., 15.), rng.randf_range(8., 11.)))
+
+
+func relief(p: Vector2, detail: float) -> float:
+	var h := 0.
+	var erosion := detail * 4. + noise.get_noise_2d(p.x * 6., p.y * 6.) * 2.8
+	for mesa in mesas:
+		if p.distance_squared_to(mesa.center) < 76. * 76.:
+			h = maxf(h, mesa.sample(p, erosion))
+	return h
 
 
 func build(index: int, world_seed: int):
@@ -27,6 +103,7 @@ func build(index: int, world_seed: int):
 	noise.frequency = .012
 	noise.fractal_octaves = 3
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	lay_out_mesas()
 	var colors = PALETTES[index]
 	var env = $World.environment
 	var sky_mat = env.sky.sky_material
@@ -48,12 +125,13 @@ func build(index: int, world_seed: int):
 	var inds = PackedInt32Array()
 	for z in WIDTH:
 		for x in WIDTH:
-			var p = Vector2(x - 80, z - 80) * STEP
+			var p = Vector2(x - HALF, z - HALF) * STEP
 			var i = z * WIDTH + x
 			var broad = noise.get_noise_2d(p.x, p.y)
 			var detail = noise.get_noise_2d(p.y * 2.15 + 300, p.x * 2.15)
-			var h = broad * [9., 12., 10., 13.][index] + detail * .87 + sin(p.x * .096 + index) * 1.2
-			h *= smoothstep(5., 53., p.distance_to(Vector2(0, 38)))
+			var h = broad * 3.8 + detail * .76 + sin(p.x * .096 + index) * .6
+			h *= smoothstep(6., 34., p.distance_to(LANDING))
+			h += relief(p, detail)
 			h += (
 				smoothstep(RADIUS - 1., RADIUS + 44., p.length())
 				* (14. + broad * 19. + rng.randf_range(-1., 1.))
@@ -80,13 +158,14 @@ func build(index: int, world_seed: int):
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
 	mesh.surface_set_material(0, mat)
 	$Ground.mesh = mesh
+	find_sites()
 	scatter_detail()
 	build_horizon()
 
 
 func floor_at(x: float, z: float) -> float:
-	var u = clampf(x / STEP + 80., 0., 159.99)
-	var v = clampf(z / STEP + 80., 0., 159.99)
+	var u = clampf(x / STEP + HALF, 0., WIDTH - 1.001)
+	var v = clampf(z / STEP + HALF, 0., WIDTH - 1.001)
 	var i = int(v) * WIDTH + int(u)
 	u -= int(u)
 	v -= int(v)
@@ -103,10 +182,128 @@ func ground(p: Vector3) -> Vector3:
 	return Vector3(p.x, floor_at(p.x, p.z), p.z)
 
 
+func gradient_at(x: float, z: float) -> Vector2:
+	var u := clampf(x / STEP + HALF, 0., WIDTH - 1.001)
+	var v := clampf(z / STEP + HALF, 0., WIDTH - 1.001)
+	var i := int(v) * WIDTH + int(u)
+	var opposite := (u - int(u)) + (v - int(v)) >= 1.
+	return triangle_gradient(i, opposite)
+
+
+func triangle_gradient(i: int, opposite: bool) -> Vector2:
+	if opposite:
+		var high := heights[i + WIDTH + 1]
+		return Vector2(high - heights[i + WIDTH], high - heights[i + 1]) / STEP
+	return Vector2(heights[i + 1] - heights[i], heights[i + WIDTH] - heights[i]) / STEP
+
+
 func normal(p: Vector3) -> Vector3:
-	var dx = floor_at(p.x - .3, p.z) - floor_at(p.x + .3, p.z)
-	var dz = floor_at(p.x, p.z - .3) - floor_at(p.x, p.z + .3)
-	return Vector3(dx, .6, dz).normalized()
+	var slope := gradient_at(p.x, p.z)
+	return Vector3(-slope.x, 1., -slope.y).normalized()
+
+
+static func next_edge(at: float, delta: float) -> float:
+	if delta > 0.:
+		return (floorf(at) + 1. - at) / delta
+	if delta < 0.:
+		return (ceilf(at) - 1. - at) / delta
+	return INF
+
+
+# Intersect the same triangles as floor_at. Height along a ray is linear
+# between successive X, Z and diagonal grid crossings.
+func line_fraction(a: Vector3, b: Vector3, clearance := 0.) -> float:
+	var gap := a.y - floor_at(a.x, a.z) - clearance
+	if gap < 0.:
+		return 0.
+	var u := a.x / STEP
+	var v := a.z / STEP
+	var dx := (b.x - a.x) / STEP
+	var dz := (b.z - a.z) / STEP
+	var tx := next_edge(u, dx)
+	var tz := next_edge(v, dz)
+	var td := next_edge(u + v, dx + dz)
+	var prev := 0.
+	while prev < 1.:
+		var t := minf(1., minf(tx, minf(tz, td)))
+		var p := a.lerp(b, t)
+		var above := p.y - floor_at(p.x, p.z) - clearance
+		if above < 0.:
+			return lerpf(prev, t, gap / (gap - above))
+		if t == tx:
+			tx += 1. / absf(dx)
+		if t == tz:
+			tz += 1. / absf(dz)
+		if t == td:
+			td += 1. / absf(dx + dz)
+		gap = above
+		prev = t
+	return 1.
+
+
+func clear_line(a: Vector3, b: Vector3) -> bool:
+	return line_fraction(a, b) >= 1.
+
+
+func camera_point(anchor: Vector3, desired: Vector3) -> Vector3:
+	var distance := line_fraction(anchor, desired, .42)
+	var point := anchor.lerp(desired, distance)
+	return point.move_toward(anchor, .24) if distance < 1. else point
+
+
+# Only offer sites connected to the landing by walkable triangles. Keep
+# more level ground around mining rings and the freight rocket than trees.
+func find_sites():
+	tree_sites.clear()
+	ore_sites.clear()
+	pad_sites.clear()
+	var walkable := PackedByteArray()
+	var level := PackedByteArray()
+	walkable.resize(heights.size())
+	level.resize(heights.size())
+	var span := floori(RADIUS / STEP)
+	for z in range(-span, span):
+		for x in range(-span, span):
+			if Vector2(x + .5, z + .5).length() * STEP > RADIUS - 2.:
+				continue
+			var i := (z + HALF) * WIDTH + x + HALF
+			var grade := maxf(triangle_gradient(i, false).length_squared(),
+				triangle_gradient(i, true).length_squared())
+			walkable[i] = int(grade <= MAX_SLOPE * MAX_SLOPE)
+			level[i] = int(grade <= .31 * .31)
+	var start := (floori(LANDING.y / STEP) + HALF) * WIDTH + floori(LANDING.x / STEP) + HALF
+	var queue: Array[int] = [start]
+	walkable[start] = 0
+	var cursor := 0
+	while cursor < queue.size():
+		var cell := queue[cursor]
+		cursor += 1
+		for next in [cell - 1, cell + 1, cell - WIDTH, cell + WIDTH]:
+			if walkable[next]:
+				walkable[next] = 0
+				queue.append(next)
+		# Sample every other cell. A 5m lattice is finer than any resource spacing.
+		var x := cell % WIDTH
+		var z := cell / WIDTH
+		if x % 2 or z % 2 or not level[cell]:
+			continue
+		var p := ground(Vector3(x - HALF + .5, 0., z - HALF + .5) * STEP)
+		if not level_ring(level, cell, 1):
+			continue
+		tree_sites.append(p)
+		if not level_ring(level, cell, 2):
+			continue
+		ore_sites.append(p)
+		if level_ring(level, cell, 3):
+			pad_sites.append(p)
+
+
+static func level_ring(level: PackedByteArray, cell: int, radius: int) -> bool:
+	for i in range(-radius, radius + 1):
+		if not (level[cell + i + radius * WIDTH] and level[cell + i - radius * WIDTH]
+				and level[cell + i * WIDTH + radius] and level[cell + i * WIDTH - radius]):
+			return false
+	return true
 
 
 func batch(id: String, transforms: Array):
@@ -136,6 +333,8 @@ func scatter_detail():
 					var x = (ix + rng.randf()) * 54.
 					var z = (iz + rng.randf()) * 54.
 					if x * x + z * z > 22500.:
+						continue
+					if gradient_at(x, z).length_squared() > MAX_SLOPE * MAX_SLOPE:
 						continue
 					var h = floor_at(x, z)
 					var v = Vector3(x, h - .03, z)

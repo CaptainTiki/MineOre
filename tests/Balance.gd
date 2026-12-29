@@ -53,6 +53,48 @@ func check_layouts():
 	check(rolls.size() == 6, "Seeds cover every ore roll")
 
 
+func check_terrain():
+	var land = game.land
+	var field = game.field
+	var hero = game.hero
+	# These layouts include narrow rocket clearings and a disconnected sector.
+	for layout in [966518, 78900, 181456, 667740, 473425, 1437]:
+		game.start(false, layout)
+		check(field.veins.size() == 10 and field.plants.size() == 24, "Full resource budget")
+		var distance = horizontal(field.START, field.pad)
+		check(distance >= 112. and distance <= 136., "Distant rocket on a level site")
+		check(land.ground(field.START) == field.START, "Flat landing")
+		var eye = field.START + Vector3.UP * 3.
+		check(land.clear_line(eye, field.veins[0].p + Vector3.UP * 2.), "First vein visible")
+		var high = 0
+		for vein in field.veins:
+			high += int(vein.p.y > 7.)
+			for p in vein.ring:
+				check(absf(p.y - vein.p.y) < 2., "Mining ring clear of cliffs")
+		check(high > 0, "Ore on higher ground")
+	# Walk the near ramp on the preview map from its foot onto the cap.
+	var ridge = land.mesas[0]
+	var axis = Vector3(ridge.axis.x, 0., ridge.axis.y)
+	var side = Vector3(-axis.z, 0., axis.x)
+	var center = Vector3(ridge.center.x, 0., ridge.center.y)
+	var end = axis * ridge.direction
+	hero.place(land.ground(center + end * (ridge.extent.x - 4.) + side * 10.))
+	var start_y = hero.position.y
+	for i in 360:
+		hero.move(DT, land, -end, false, false, false, 0., game.fx)
+		check(hero.grounded, "Ramp walk without jumping")
+	check(hero.position.y - start_y > 14., "Climbed to the upper shelf")
+	# The cliff at the center of the same ridge should block movement and rays.
+	hero.place(land.ground(center + side * 32.))
+	var from = hero.position + Vector3.UP * 2.
+	var to = from - side * 64.
+	check(not land.clear_line(from, to), "Cliff blocks targeting")
+	check(land.clear_line(from, land.camera_point(from, to)), "Camera stops before the wall")
+	for i in 120:
+		hero.move(DT, land, -side, true, false, i == 0, 0., game.fx)
+	check(hero.position.y < 5., "Sprinting and sliding cannot scale the cliff")
+
+
 func check_opening():
 	for id in 8:
 		seed(4268)
@@ -163,6 +205,7 @@ func run():
 	game.set_process(false)
 	game.start(false, 1437)
 	check_layouts()
+	check_terrain()
 	check_opening()
 	check_harvest()
 	check_mining_bonuses()

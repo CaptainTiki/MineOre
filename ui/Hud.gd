@@ -166,7 +166,7 @@ func radar(x, y):
 
 
 func world_mark(at, name_text, c, offset = 0.):
-	if game.cam.is_position_behind(at):
+	if game.cam.is_position_behind(at) or not game.land.clear_line(game.cam.position, at):
 		return
 	var p = screen(at)
 	if p.x < 66 or p.x > w - 68 or p.y < 88 or p.y > h - 150:

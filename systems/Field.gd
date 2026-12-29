@@ -9,7 +9,8 @@ const ORE = preload("res://art/Ore.res")
 const BIO = preload("res://art/Lung.res")
 const AMBER = Color("ffbf36")
 const MINT = Color("71ffd7")
-const START = Vector3(0, 0, 38)
+const LANDING = preload("res://systems/Terrain.gd").LANDING
+const START = Vector3(LANDING.x, 0, LANDING.y)
 const MINE_RANGE = 4.6
 const DEPOSIT_RANGE = 7.6
 const SCANNER = 52.
@@ -60,14 +61,25 @@ func clear():
 	visible = false
 
 
-func place(seed_value, terrain, effects, pilot_height: float):
+func place(seed_value, terrain, effects, pilot_height: float) -> bool:
 	clear()
 	visible = true
 	land = terrain
 	fx = effects
 	rng.seed = seed_value + 431
-	var angle = rng.randf_range(-.86, .86)
-	pad = land.ground(START + Vector3.FORWARD.rotated(Vector3.UP, angle) * rng.randf_range(112., 136.))
+	pad = choose_pad()
+	if not pad.is_finite():
+		return false
+	# Lay out the entire shift before instantiating any of its resources.
+	var forward = Vector3.FORWARD.rotated(Vector3.UP, rng.randf_range(-.36, .36))
+	var first = START + forward * rng.randf_range(22., 26.)
+	var deposits = [first]
+	deposits.append_array(scatter(land.ore_sites, VEIN_COUNT - 1, VEIN_GAP, [START, first]))
+	if deposits.size() < VEIN_COUNT:
+		return false
+	var trees = scatter(land.tree_sites, TREE_COUNT, TREE_GAP, deposits + [START])
+	if trees.size() < TREE_COUNT:
+		return false
 	$Pad.position = pad
 	ship.position = Vector3.ZERO
 	drone.hide()
@@ -79,45 +91,66 @@ func place(seed_value, terrain, effects, pilot_height: float):
 	for p in panels:
 		p.rotation = Vector3.ZERO
 		p.position = Vector3(0, .31, 1.05)
-	# One find in sight on landing. The rest require leaving the drop zone.
-	var forward = Vector3.FORWARD.rotated(Vector3.UP, rng.randf_range(-.36, .36))
-	var first = START + forward * rng.randf_range(22., 26.)
-	var deposits = [first]
-	deposits.append_array(scatter(VEIN_COUNT - 1, VEIN_GAP, [START, first]))
 	for p in deposits:
 		make_resource(p, ORE, $Veins, veins, rng.randf_range(.89, 1.18))
-	for p in scatter(TREE_COUNT, TREE_GAP, deposits + [START]):
+	for p in trees:
 		var height = pilot_height * rng.randf_range(1.5, 2.)
 		# The roots are buried. Scale from the ground to the top of the crown.
 		make_resource(p, BIO, $Plants, plants, height / BIO.get_aabb().end.y)
 	# Roll once per vein after placement. Leaving and returning cannot reroll it.
 	for vein in veins:
 		vein.yield_ore = rng.randi_range(MIN_ORE, MAX_ORE)
+	return true
 
 
-func scatter(count: int, gap: float, excluded: Array) -> Array:
-	# Rotate a triangular grid and jitter each point. Even two points shifted
-	# directly towards each other still have the requested gap between them.
-	const JITTER = 4.5
-	var stride = gap + 2. * JITTER
-	var angle = rng.randf() * TAU
-	var candidates = []
-	var pad_center = Vector3(pad.x, 0., pad.z)
-	var rows = ceili(SCATTER_RADIUS / (stride * sqrt(.75)))
-	for row in range(-rows, rows + 1):
-		for col in range(-rows, rows + 1):
-			var p = Vector3(col + .5 * (row & 1), 0., row * sqrt(.75)) * stride
-			p = p.rotated(Vector3.UP, angle)
-			p += Vector3.RIGHT.rotated(Vector3.UP, rng.randf() * TAU) * rng.randf_range(0., JITTER)
-			if p.length() > SCATTER_RADIUS or p.distance_to(pad_center) < TREE_GAP:
+func choose_pad() -> Vector3:
+	var sites: Array[Vector3] = []
+	# First try a wide berth. If cliffs occupy that whole sector, even
+	# the smaller ore clearings fit the rocket's 5.8m base.
+	for pool in [land.pad_sites, land.ore_sites]:
+		for p in pool:
+			var delta := Vector2(p.x, p.z - START.z)
+			if delta.length() >= 112. and delta.length() <= 136. and absf(delta.angle_to(Vector2.UP)) <= .86:
+				sites.append(p)
+		if not sites.is_empty():
+			return sites[rng.randi_range(0, sites.size() - 1)]
+	return Vector3.INF
+
+
+func scatter(sites: Array[Vector3], count: int, gap: float, excluded: Array) -> Array:
+	# Choose among well-separated clearings. Give some veins high ground
+	# so there is a reason to climb, while keeping every spacing test in XZ.
+	var candidates: Array[Vector3] = []
+	var nearest := PackedFloat32Array()
+	for site in sites:
+		var p := Vector3(site.x, 0., site.z)
+		if p.length() > SCATTER_RADIUS or p.distance_to(Vector3(pad.x, 0., pad.z)) < TREE_GAP:
+			continue
+		var distance := INF
+		for other in excluded:
+			distance = minf(distance, p.distance_to(Vector3(other.x, 0., other.z)))
+		if distance >= gap:
+			candidates.append(site)
+			nearest.append(distance)
+	var result: Array[Vector3] = []
+	for n in count:
+		var best := -1
+		var score := -INF
+		for i in candidates.size():
+			if nearest[i] < gap:
 				continue
-			if excluded.any(func(other): return p.distance_to(other) < gap):
-				continue
-			candidates.append(p)
-	var result = []
-	assert(candidates.size() >= count, "Resource budget exceeds available space")
-	for i in mini(count, candidates.size()):
-		result.append(candidates.pop_at(rng.randi_range(0, candidates.size() - 1)))
+			var rank := minf(nearest[i], gap * 1.5) + rng.randf() * gap * .38
+			if gap == VEIN_GAP and n % 3 == 0 and candidates[i].y > 8.:
+				rank += gap
+			if rank > score:
+				best = i
+				score = rank
+		if best < 0:
+			break
+		result.append(candidates[best])
+		for i in candidates.size():
+			var delta := candidates[best] - candidates[i]
+			nearest[i] = minf(nearest[i], Vector2(delta.x, delta.z).length())
 	return result
 
 
@@ -150,7 +183,7 @@ func near_pad(p):
 func harvest(p, r):
 	for i in range(plants.size() - 1, -1, -1):
 		var q = plants[i].p + Vector3.UP * 1.24
-		if p.distance_squared_to(q) > pow(r + .81, 2.):
+		if p.distance_squared_to(q) > pow(r + .81, 2.) or not land.clear_line(p, q):
 			continue
 		plants[i].mesh.hide()
 		plants.remove_at(i)
@@ -223,7 +256,7 @@ func tick(dt, hero, kit, t):
 		if dist < 15.:
 			for i in v.ring.size():
 				fx.beam(v.ring[i - 1], v.ring[i], AMBER, .06, dt)
-		if dist < best:
+		if dist < best and land.clear_line(suit, v.p + Vector3.UP * 1.55):
 			candidate = v
 			best = dist
 	if active != candidate:
@@ -298,7 +331,7 @@ func recover(t, hero, cam):
 		+ Vector3(2.45 * lift, 1.26 + 11. * (1. - smoothstep(.15, 1.65, t)) + 10. * lift, .21)
 	)
 	drone.rotation.y = 2.49
-	cam.position = at + Vector3(4.7, 2.1 + lift * 2.3, 3.5)
+	cam.position = land.camera_point(at + Vector3.UP, at + Vector3(4.7, 2.1 + lift * 2.3, 3.5))
 	cam.fov = 53.
 	cam.look_at(position_on_body + Vector3.UP * (.47 + lift * 3.6))
 	if t >= 1.45 and t < 2.42:
@@ -322,9 +355,10 @@ func launch(t, hero, cam):
 	var n = pad.direction_to(hero.position)
 	n.y = 0.
 	n = n.normalized() if n.length() > .1 else Vector3.BACK
-	cam.position = pad + n.rotated(Vector3.UP, .59 + t * .19) * 19. + Vector3.UP * (6. + h * .13)
-	cam.position.y = maxf(cam.position.y, land.floor_at(cam.position.x, cam.position.z) + 1.6)
-	cam.look_at(pad + Vector3.UP * (5.6 + .56 * h))
+	var focus = pad + Vector3.UP * (5.6 + .56 * h)
+	var desired = pad + n.rotated(Vector3.UP, .59 + t * .19) * 19. + Vector3.UP * (6. + h * .13)
+	cam.position = land.camera_point(focus, desired)
+	cam.look_at(focus)
 	cam.fov = 54.
 	ship.position.y = h
 	if t < .83:

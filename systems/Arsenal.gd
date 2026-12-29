@@ -109,7 +109,8 @@ func explode(p, r, damage, tint, id):
 	hit_ground.emit(p, r)
 	cue.emit("Blast")
 	for b in swarm.bugs:
-		if b.hp > 0. and b.center().distance_to(p) <= r + b.size * .5:
+		if (b.hp > 0. and b.center().distance_to(p) <= r + b.size * .5
+				and land.clear_line(p, b.center())):
 			hit(b, damage, id, true)
 	var echo = kit.effect(kit.ECHO)
 	if echo > 0. and id in [1, 3, 4]:
@@ -133,7 +134,7 @@ func fire(id: int):
 	var from = pilot.position + Vector3.UP * 1.32
 	var radius = kit.reach(id, power_time > 0.)
 	var size = kit.size(id)
-	var b = swarm.target(from, radius)
+	var b = swarm.target(from, radius, land)
 	if not b:
 		return
 	cd[id] += 1. / kit.rate(id, power_time > 0.)
@@ -141,6 +142,9 @@ func fire(id: int):
 	var count = floori(shots) + int(randf() < fposmod(shots, 1.))
 	var p = b.center()
 	var muzzle = pilot.muzzle(id, p)
+	if not land.clear_line(muzzle, p):
+		# A shoulder-mounted barrel can be inside the wall beside the suit.
+		muzzle = from
 	var raw = kit.damage(id)
 	stats.salvos[id] += 1
 	var seen = []
@@ -149,7 +153,7 @@ func fire(id: int):
 	match id:
 		0:
 			for i in count:
-				var mark = b if i == 0 else swarm.target(from, radius, seen)
+				var mark = b if i == 0 else swarm.target(from, radius, land, seen)
 				if mark == null and b.hp > 0.:
 					mark = b
 				if not mark:
@@ -167,11 +171,12 @@ func fire(id: int):
 							and other.hp > 0.
 							and other.center().distance_to(from) <= radius
 							and other.center().distance_to(mark.center()) < size * 3. + .3
+							and land.clear_line(mark.center(), other.center())
 						):
 							hit(other, kit.DMG[id] * splash, id)
 		1:
 			for i in count:
-				var mark = b if i == 0 else swarm.target(from, radius, seen)
+				var mark = b if i == 0 else swarm.target(from, radius, land, seen)
 				if not mark:
 					mark = b
 				seen.append(mark)
@@ -186,7 +191,7 @@ func fire(id: int):
 				seen.append(b)
 				hit(b, raw, id)
 				muzzle = p
-				b = swarm.target(p, size, seen)
+				b = swarm.target(p, size, land, seen)
 		3:
 			var top = p + Vector3(3., 70., 1.)
 			fx.beam(top, p, PINK, 1.24, .46)
@@ -199,7 +204,7 @@ func fire(id: int):
 			explode(from, radius, raw, MINT, id)
 		5:
 			for i in count:
-				var mark = b if i == 0 else swarm.target(from, radius, seen)
+				var mark = b if i == 0 else swarm.target(from, radius, land, seen)
 				if not mark:
 					mark = b
 				seen.append(mark)
@@ -216,6 +221,8 @@ func fire(id: int):
 						)
 					)
 				)
+				end = muzzle.lerp(end, land.line_fraction(muzzle, end))
+				var beam_length = muzzle.distance_to(end)
 				fx.beam(muzzle, end, color, .33, .219)
 				fx.beam(muzzle, end + Vector3.UP * .12, Color("ffffef"), .135, .13)
 				for other in swarm.bugs:
@@ -224,7 +231,9 @@ func fire(id: int):
 						other.hp > 0.
 						and other.center().distance_to(from) <= radius
 						and d.dot(dir) > 0.
+						and d.dot(dir) <= beam_length + .001
 						and d.cross(dir).length() < other.size + size
+						and land.clear_line(muzzle, other.center())
 					):
 						hit(other, raw, id)
 				hit_ground.emit(mark.center(), size + 1.)
@@ -239,6 +248,7 @@ func fire(id: int):
 				var arc = minf(size, PI)
 				var dir = aim.rotated(Vector3.UP, lerpf(-arc, arc, i / 16.))
 				var q = from + dir * radius
+				q = from.lerp(q, land.line_fraction(from, q))
 				fx.beam(last, q, MINT, .23, .18)
 				if i % 4 == 0:
 					fx.beam(muzzle, q, CYAN, .07, .15)
@@ -248,9 +258,10 @@ func fire(id: int):
 				if d.length() > radius:
 					continue
 				d.y = 0.
-				if other == b or d.normalized().dot(aim) >= cone:
+				if other == b or (d.normalized().dot(aim) >= cone and land.clear_line(from, other.center())):
 					hit(other, raw, id)
-			hit_ground.emit(from + aim * radius * .55, radius * .57)
+			var point = from + aim * radius * .55
+			hit_ground.emit(from.lerp(point, land.line_fraction(from, point, .1)), radius * .57)
 
 
 func orbit(dt):
@@ -268,6 +279,10 @@ func orbit(dt):
 	for i in n:
 		var d = Vector3.RIGHT.rotated(Vector3.UP, spin + TAU * i / n)
 		var at = land.ground(p + d * radius) + Vector3.UP * .94
+		# Follow ramps but retract at walls and stay near the lip over a drop.
+		var rise = radius * land.MAX_SLOPE
+		at.y = clampf(at.y, hub.y - rise, hub.y + rise)
+		at = hub.lerp(at, land.line_fraction(hub, at, .35))
 		var tr = Basis(Vector3.UP, -spin * 6.) * Basis(Vector3.RIGHT, .18)
 		saws.set_instance_transform(i, Transform3D(tr.scaled(Vector3.ONE * size), at))
 		fx.beam(hub, at, GOLD, .033, .058)
@@ -280,8 +295,9 @@ func orbit(dt):
 			var center = b.center()
 			var on_beam = Geometry3D.get_closest_point_to_segment(center, hub, at)
 			var blade_reach = size + .62 * b.size + radius * speed * dt
-			if (center.distance_squared_to(at) < blade_reach * blade_reach
-					or center.distance_squared_to(on_beam) < (.62 * b.size + .14) ** 2):
+			if ((center.distance_squared_to(at) < blade_reach * blade_reach
+					or center.distance_squared_to(on_beam) < (.62 * b.size + .14) ** 2)
+					and land.clear_line(hub, center)):
 				hit(b, kit.damage(7), 7)
 				b.saw_cooldown = .31 / speed
 				cue.emit("Sweep")
@@ -310,11 +326,14 @@ func tick(dt):
 		var d = m[4] - m[0]
 		m[1] = m[1].lerp(d.normalized() * 52., clampf(dt * (.3 if m[3] < .18 else 17.), 0., 1.))
 		var prev = m[0]
-		m[0] += m[1] * dt
+		var arrived = (d.length() < maxf(1., dt * 53.) and m[3] > .14) or m[3] > .9 + m[8] / 50.
+		var next = m[4] if arrived else prev + m[1] * dt
+		var fraction = land.line_fraction(prev, next, .08)
+		m[0] = prev.lerp(next, fraction)
 		fx.beam(prev, m[0], GOLD, .11, .145)
 		fx.orb(m[0], Color("fff4a8"), .43)
-		if (d.length() < maxf(1., dt * 53.) and m[3] > .14) or m[3] > .9 + m[8] / 50.:
-			explode(m[4], m[6], m[5], GOLD, 1)
+		if arrived or fraction < 1.:
+			explode(m[0], m[6], m[5], GOLD, 1)
 			rockets.remove_at(i)
 	for i in range(delayed.size() - 1, -1, -1):
 		var e = delayed[i]
