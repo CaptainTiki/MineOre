@@ -149,7 +149,11 @@ func radar(x, y):
 				2:
 					glyph(0, b, 6., GOLD)
 				3:
-					if e.kind == 2:
+					if e == g.swarm.warden:
+						draw_circle(b, 10., INK)
+						draw_arc(b, 9., 0., TAU, 24, PAPER, 2., true)
+						glyph(0, b, 7., GOLD)
+					elif e.kind == 2:
 						draw_rect(Rect2(b - Vector2(4, 4), Vector2(8, 8)), RED)
 					else:
 						draw_circle(b, 3.2 if e.kind == 1 else 2.55, Color("ff6e5f"))
@@ -176,6 +180,27 @@ func world_mark(at, name_text, c, offset = 0.):
 	word(name_text, p.x, p.y + offset, 15, c, TYPE, 1)
 
 
+func warden_bar(y):
+	var swarm = game.swarm
+	var boss = swarm.warden
+	var x = w * .5 - 178.
+	var hint = "DEFEAT THE WARDEN TO LAUNCH"
+	var ink = GOLD
+	if not swarm.in_duel(game.hero.position):
+		hint = "RETURN TO THE ROCKET"
+	elif swarm.slam > 0.:
+		hint = "SLAM    /    JUMP OR SLIDE NOW" if swarm.slam < .45 else "SLAM CHARGING"
+		ink = PAPER
+	elif boss.wind > 0.:
+		hint = "CHARGE    /    DODGE SIDEWAYS"
+		ink = PAPER
+	backing(x - 14, y, 384, 80)
+	word("FREIGHT WARDEN", x, y + 24, 23, PAPER, TITLE)
+	word("%d / %d" % [ceili(boss.hp), ceili(boss.peak)], x + 356, y + 23, 16, GOLD, TYPE, 2)
+	bar(x, y + 34, 356, 9, boss.hp / boss.peak, GOLD)
+	mid(hint, y + 66, 16, ink, TYPE)
+
+
 func flight():
 	var g = game
 	var k = g.kit
@@ -191,6 +216,10 @@ func flight():
 		var sz = 32 if tag[3] else 20
 		word(tag[1], p.x + 1, p.y + 2, sz, INK, TITLE, 1)
 		word(tag[1], p.x, p.y, sz, GOLD if tag[3] else PAPER, TITLE, 1)
+	var guarding = g.swarm.guarding()
+	if guarding:
+		var boss = g.swarm.warden
+		world_mark(boss.p + Vector3.UP * 3.9, "WARDEN", GOLD)
 	for v in g.field.veins:
 		var r = g.hero.position.distance_to(v.p)
 		if r < 27. and v != g.field.active:
@@ -243,24 +272,30 @@ func flight():
 	word("LV %02d" % g.level, left, top + 9, 27, GOLD, TITLE)
 	word("%d KILLS" % g.kills, left + width, top + 6, 17, PAPER, TYPE, 2)
 	bar(left, top + 21, width, 7, g.xp / g.needed, Color("5ce2ff"))
+	var notice_y = top + 54
+	if guarding:
+		warden_bar(notice_y)
+		notice_y += 90
 	if g.toast_time > 0.:
 		var sw = minf(w - 28, g.toast.length() * 10. + 46)
-		backing(w * .5 - sw * .5, top + 54, sw, 36)
-		mid(g.toast, top + 78, 17, PAPER, TYPE)
-	if g.swarm.next_rush - g.elapsed < 10.:
-		mid("SWARM   /   %d s" % ceili(g.swarm.next_rush - g.elapsed), top + 121, 29, RED, TITLE)
+		backing(w * .5 - sw * .5, notice_y, sw, 36)
+		mid(g.toast, notice_y + 24, 17, PAPER, TYPE)
+	var until_rush = g.swarm.next_rush - g.swarm.t
+	if until_rush < 10. and not g.swarm.in_duel(g.hero.position):
+		mid("SWARM   /   %d s" % ceili(until_rush), notice_y + 67, 29, RED, TITLE)
 	if g.field.active:
 		var mining_y = h * .72 if tall else h - 185.
 		var progress = g.field.active.progress
 		backing(w * .5 - 150, mining_y, 300, 62)
 		mid("MINING   /   %d%%" % mini(99, roundi(100 * progress)), mining_y + 25, 17, GOLD, TYPE)
 		bar(w * .5 - 128, mining_y + 39, 256, 7, progress, GOLD)
-	elif g.field.near_pad(g.hero.position):
+	elif g.field.near_pad(g.hero.position) and not guarding:
 		backing(w * .5 - 208, h * .63, 416, 56)
-		mid(
-			"[E]   SHIP %d ORE" % g.ore if g.ore else "EMPTY PACK    /    FIND ORE", h * .63 + 36, 24, ICE
-		)
-	elif g.elapsed < 13:
+		var prompt = "[E]   START EXTRACTION" if g.ore else "EMPTY PACK    /    FIND ORE"
+		if g.swarm.warden != null:
+			prompt = "[E]   LAUNCH WITH %d ORE" % g.ore
+		mid(prompt, h * .63 + 36, 24, ICE)
+	elif g.elapsed < 13 and not guarding:
 		backing(w * .5 - 279, h - 194, 558, 48)
 		mid("Cross gold rings to drill. Touch cyan trees for O2.", h - 163, 17, PAPER)
 	var y = h - 101.
@@ -513,7 +548,7 @@ func pause_page():
 		["SHIFT  /  CTRL", "Sprint or slide. Jump to carry speed."],
 		["SPACE  /  SPACE", "Jump and jet jump"],
 		["LMB  /  Q", "Overdrive"],
-		["E", "Deposit ore at the rocket"],
+		["E", "Call the Warden, then launch at the rocket"],
 		["F1  /  F2  /  F11", "HUD, portrait and fullscreen"],
 		["M  /  H", "Sound and screen shake"],
 		["-  /  =", "Mouse sensitivity  %d%%" % roundi(g.sensitivity / .0028 * 100)]
@@ -543,13 +578,13 @@ func pause_page():
 func deposit():
 	box(0, 0, w, h, Color(INK, .86))
 	var y = h * .5 - 180
-	header("OUTBOUND FREIGHT   /   GLASS PRAIRIE", "SHIP %d ORE?" % game.ore, y)
-	mid("Loading your pack ends this shift.", y + 139, 23)
+	header("OUTBOUND FREIGHT   /   %d ORE IN PACK" % game.ore, "EXTRACT?", y)
+	mid("Defeat the Freight Warden, then return here to launch.", y + 139, 22)
 	var all_mined = game.field.veins.is_empty()
 	var remaining = game.kit.ore_to_bonus(game.progress)
 	mid("All veins mined." if all_mined else "%d more ore to your next bonus." % remaining,
 			y + 179, 18, GOLD, TYPE)
-	button("ship", w * .5 - 229, y + 226, 458, 61, "Load and launch", "E", true)
+	button("ship", w * .5 - 229, y + 226, 458, 61, "Challenge the Warden", "E", true)
 	button("stay", w * .5 - 229, y + 298, 458, 57, "Stay on site" if all_mined else "Keep mining", "ESC")
 
 

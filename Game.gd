@@ -4,6 +4,8 @@ const Stats = preload("res://systems/RunStats.gd")
 const AIR = 900.
 const XP_PER_BUG = [4., 6., 11.]
 const FIRST_LEVEL_XP = 5 * XP_PER_BUG[0]
+const CRIT_STOP = .033
+const HEAVY_STOP = .05
 const LANDING = 3.5
 const PREVIEW_SEED = 1437
 const PROFILE = "user://shift.cfg"
@@ -21,6 +23,8 @@ var hp = 120.
 var invuln = 0.
 var pain = 0.
 var shake = 0.
+var hitstop := 0.
+var stop_cooldown := 0.
 var pitch = -.217
 var camera_distance = 0.
 var yaw = 0.
@@ -87,6 +91,7 @@ func _ready():
 	guns.cue.connect(audio.cue)
 	swarm.contact.connect(hurt)
 	swarm.surge.connect(surge)
+	swarm.ground_slam.connect(_slam_feedback)
 	field.ore_collected.connect(credit)
 	field.tree_harvested.connect(oxygen)
 	field.cue.connect(audio.cue)
@@ -130,6 +135,8 @@ func _exit_tree():
 
 func enter(next: int):
 	state = next
+	if state != PLAY:
+		hitstop = 0.
 	time = 0.
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if state == PLAY else Input.MOUSE_MODE_VISIBLE
 	audio.pause_drill(state != PLAY)
@@ -189,6 +196,7 @@ func start(lab := false, custom_seed := -1):
 	invuln = 0.
 	pain = 0.
 	shake = 0.
+	stop_cooldown = 0.
 	yaw = 0.
 	pitch = -.217
 	crouch = false
@@ -290,6 +298,11 @@ func surge(n):
 	audio.cue("Hurt", .65)
 
 
+func _slam_feedback():
+	audio.cue("Blast", .68)
+	kick(.11)
+
+
 func credit(n):
 	ore += n
 	progress = snappedf(progress + kit.bonus_progress(n), .000001)
@@ -340,6 +353,13 @@ func hurt(n):
 
 func on_kill(b, explosive):
 	kills += 1
+	if b.kind == 2:
+		_hitstop(HEAVY_STOP)
+		kick(.14)
+	if b == swarm.warden:
+		pop("WARDEN DOWN    /    Return to the rocket to launch", 4.)
+		fx.pulse(b.center(), Color("ffc751"), 7.)
+		audio.cue("Receipt", .85)
 	if not hero.grounded:
 		stats.air_kills += 1
 	if explosive:
@@ -353,7 +373,18 @@ func on_kill(b, explosive):
 		crystals.pop_front()
 
 
-func mark_hit(p, n, crit):
+func _hitstop(duration: float):
+	# A volley gets one stop. The heaviest impact wins without stacking time.
+	if hitstop > 0. or stop_cooldown <= 0. or duration == HEAVY_STOP:
+		hitstop = maxf(hitstop, duration)
+		stop_cooldown = .18
+
+
+func mark_hit(p, n, crit, lethal):
+	audio.impact(crit, lethal)
+	if crit:
+		_hitstop(CRIT_STOP)
+		kick(.055)
 	if clean:
 		return
 	if labels.size() > 45:
@@ -471,17 +502,32 @@ func accept():
 func start_shipping():
 	if state != PLAY or not field.near_pad(hero.position):
 		return
+	if swarm.guarding():
+		pop("LAUNCH LOCKED    /    Defeat the Freight Warden")
+		return
 	if ore < 1:
 		pop("EMPTY PACK    /    Mine at least one vein.")
 		return
 	if progress >= kit.BONUS_COST or not field.shards.is_empty():
 		return
-	enter(DEPOSIT)
+	if swarm.warden == null:
+		enter(DEPOSIT)
+	else:
+		_launch()
 
 
 func ship():
-	if state != DEPOSIT or time < .2 or ore <= 0:
+	if state != DEPOSIT or time < .2 or ore <= 0 or not field.near_pad(hero.position):
 		return
+	swarm.summon_warden(land, field.pad, hero.position, ahead(), fx)
+	swarm.render(cam)
+	enter(PLAY)
+	toast_time = 0.
+	audio.cue("Drop", .78)
+	kick(.16)
+
+
+func _launch():
 	delivered = ore
 	won = true
 	result = "CARGO DELIVERED"
@@ -562,6 +608,15 @@ func _process(dt):
 	if duck > 0. and not muted:
 		duck = maxf(0., duck - dt)
 		music.volume_db = lerpf(-5., -16., smoothstep(0., .63, duck))
+	# Only suspend simulation. Menus, input and audio keep running, and a
+	# partially frozen frame spends its remaining time on gameplay.
+	if state == PLAY:
+		stop_cooldown = maxf(0., stop_cooldown - dt)
+		var frozen := minf(dt, hitstop)
+		hitstop -= frozen
+		dt -= frozen
+		if dt <= 0.:
+			return
 	time += dt
 	match state:
 		TITLE:

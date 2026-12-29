@@ -155,6 +155,9 @@ func check_opening():
 		game.starter = id
 		game.start(false, 1437)
 		game.deploy()
+		check(game.swarm.mix == [14, 2, 0], "Opening pack includes two flyers")
+		for b in game.swarm.bugs:
+			check(horizontal(game.hero.position, b.p) > 8., "Leave room to move on deployment")
 		var hits = ceili(game.swarm.HEALTH[0] / game.kit.damage(id))
 		check(hits == 2, "Starter damage for " + game.kit.NAMES[id])
 		for frame in 600:
@@ -165,6 +168,121 @@ func check_opening():
 		check(game.stats.xp_earned - game.xp == 20., "Cost of first draft")
 		if id == 0:
 			check(game.kills == 5 and game.stats.crystals == 5, "Needler opener")
+
+
+func check_waves():
+	var swarm = game.swarm
+	swarm.clear()
+	check(is_equal_approx(swarm.SPEED[1], 11.2), "Type 1 flight speed")
+	var count = 0
+	for wave in [[30., 8], [75., 12], [135., 16], [210., 22], [300., 30],
+			[390., 40], [480., 54], [600., 64]]:
+		swarm.bugs.clear()
+		check(swarm.next_rush == wave[0], "Next surge time")
+		swarm.advance(wave[0] - swarm.t - .01, game.land, game.hero.position, game.ahead())
+		check(swarm.spawned == swarm.scheduled + count, "Surge waits for its deadline")
+		swarm.advance(.02, game.land, game.hero.position, game.ahead())
+		count += wave[1]
+		check(swarm.spawned == swarm.scheduled + count, "Surge budget across a frame boundary")
+		if wave[0] == 75.:
+			check(swarm.mix[1] > 0 and swarm.mix[2] > 0, "All three types by the second surge")
+
+
+func check_impacts():
+	game.starter = 0
+	game.start(false, 1437)
+	game.deploy()
+	game.swarm.clear()
+	for key in ["Hit", "Kill", "Crit"]:
+		var player = game.audio.get_node(key)
+		check(player.stream.get_length() > .08, "Imported " + key + " cue")
+	var p = game.hero.position
+	var bug = game.swarm.add(p + Vector3.RIGHT * 4., 0, game.land)
+	game.guns.hit(bug, 1., 8)
+	check(bug.drift.x > bug.speed and game.hitstop == 0., "Ordinary hits recoil without freezing")
+	var before = bug.p.x
+	game.swarm.tick(DT, game.land, p, game.ahead(), game.fx)
+	check(bug.p.x > before, "Knockback overcomes forward motion")
+	game.clean = true
+	game.kit.bonus[0] = {"crit": 11.}
+	game.guns.hit(bug, 1., 0)
+	game.guns.hit(bug, 1., 0)
+	check(game.hitstop == game.CRIT_STOP and game.labels.size() == 1, "Crit stop survives hidden HUD")
+	var air = game.air
+	game.guns.cd[0] = 1.
+	game._process(.02)
+	check(game.air == air and game.elapsed == 0., "Hitstop freezes oxygen and gameplay")
+	game._process(.02)
+	check(is_equal_approx(game.elapsed, .04 - game.CRIT_STOP), "Only spend the frozen portion of a frame")
+	var heavy = game.swarm.add(p + Vector3.LEFT * 6., 2, game.land)
+	game.guns.hit(heavy, 1000., 0)
+	check(game.hitstop == game.HEAVY_STOP, "Lethal charger crit gets one heavy stop")
+	game.pause_match()
+	game._process(.05)
+	check(game.time > 0. and game.hitstop == 0., "Pause menu stays live")
+
+
+func check_extraction():
+	game.start(false, 1437)
+	game.deploy()
+	var swarm = game.swarm
+	var hero = game.hero
+	var pad = game.field.pad
+	hero.place(game.land.ground(pad + Vector3.BACK * 5.))
+	game.start_shipping()
+	check(game.state == game.PLAY and swarm.warden == null, "Empty pack cannot trigger extraction")
+	game.credit(6)
+	game.start_shipping()
+	check(game.state == game.DEPOSIT and swarm.warden == null, "Confirm before summoning")
+	game.action("stay")
+	check(game.state == game.PLAY and swarm.warden == null, "Cancelling keeps the arena clear")
+	game.start_shipping()
+	game.time = .3
+	for i in swarm.LIMIT - swarm.bugs.size():
+		swarm.add(game.field.START, 0, game.land)
+	game.ship()
+	var boss = swarm.warden
+	check(game.state == game.PLAY and not game.won and game.delivered == 0, "Cargo stays at risk")
+	check(swarm.guarding() and swarm.bugs.has(boss) and swarm.bugs.size() == swarm.LIMIT, "Full swarm still admits the Warden")
+	check(hero.position.distance_to(boss.p) >= 10. and boss.peak > swarm.HEALTH[2], "Elite has a safe approach")
+	game.start_shipping()
+	check(game.state == game.PLAY and swarm.warden == boss, "No duplicate or early launch")
+	swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
+	swarm.advance(30., game.land, hero.position, game.ahead())
+	check(swarm.bugs.size() == 1 and swarm.next_rush == 75., "No surge over the duel")
+	# The slam only hits when its warning completes. A jumping pilot clears it.
+	boss.p = game.land.ground(hero.position + Vector3.FORWARD * 2.)
+	for jump in [false, true]:
+		var before = game.hp
+		game.invuln = 0.
+		boss.wait = 0.
+		swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
+		check(swarm.slam > 0. and game.hp == before, "Warden telegraphs before damage")
+		var at = hero.position + (Vector3.UP * 2. if jump else Vector3.ZERO)
+		for frame in 60:
+			swarm.tick(DT, game.land, at, game.ahead(), game.fx)
+			game.fx.tick(DT, game.land)
+		check(game.hp == before - (0. if jump else 24.), "Slam respects airborne evasion")
+	boss.p = game.land.ground(hero.position + Vector3.FORWARD * 10.)
+	boss.wait = 0.
+	game.invuln = 0.
+	var health = game.hp
+	swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
+	check(boss.wind > 0. and boss.rush.is_zero_approx(), "Charge warns before moving")
+	for frame in 110:
+		swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
+		game.fx.tick(DT, game.land)
+	check(game.hp == health - swarm.CONTACT_DAMAGE[2], "An undodged charge connects")
+	hero.place(game.field.START)
+	swarm.tick(DT, game.land, hero.position, game.ahead(), game.fx)
+	check(swarm.bugs.has(boss), "Retreat cannot despawn the Warden")
+	hero.place(pad)
+	game.guns.hit(boss, 1000., 8)
+	check(not swarm.guarding() and game.hitstop == game.HEAVY_STOP, "Defeat releases launch lock")
+	game.start_shipping()
+	check(game.state == game.LAUNCH and game.delivered == 6 and game.won, "Launch banks cargo once")
+	game.start(false, 1437)
+	check(swarm.warden == null and swarm.next_rush == 30. and game.hitstop == 0., "Fresh encounter on restart")
 
 
 func check_harvest():
@@ -338,6 +456,9 @@ func run():
 	check_terrain()
 	check_momentum()
 	check_opening()
+	check_waves()
+	check_impacts()
+	check_extraction()
 	check_harvest()
 	check_moving_harvest()
 	check_shots()

@@ -1,7 +1,7 @@
 extends Node3D
 
 signal killed(bug, blast)
-signal impact(p: Vector3, amount: float, crit: bool)
+signal impact(p: Vector3, amount: float, crit: bool, lethal: bool)
 signal hit_ground(p: Vector3, radius: float)
 signal shot_path(a: Vector3, b: Vector3)
 signal cue(kind: String)
@@ -82,8 +82,15 @@ func hit(b, amount, id, blast = false):
 	stats.record(id, effective, damage, tiers > 0, b.hp <= 0.)
 	b.flash = 1.
 	var p = b.center()
-	b.drift = (b.p - pilot.position).normalized() * (5. if blast else 1.)
-	impact.emit(p, damage, tiers > 0)
+	# Keep recoil horizontal even when the pilot fires from above a target.
+	var away = b.p - pilot.position
+	away.y = 0.
+	var impulse := (16. if blast else 12.) + (3.5 if tiers > 0 else 0.)
+	if b.kind == 2:
+		impulse *= .35 if b == swarm.warden else .7
+	if b != swarm.warden or swarm.slam <= 0.:
+		b.drift = away.normalized() * maxf(impulse, b.drift.length())
+	impact.emit(p, damage, tiers > 0, b.hp <= 0.)
 	var blood = Color(swarm.BLOOD[b.kind])
 	if b.hp > 0.:
 		fx.burst(p, blood, 3, 2.7)
